@@ -46,6 +46,18 @@ SPEED_WINDOW_SECONDS = 10
 # Kept second by second for the progress of a run, that long at most
 PREFILL_SECONDS_KEPT = 2 * 86400
 STATS_DAYS = 7
+# Auto-update: every so often a scan (no download) checks the chosen games; the ones already in the cache with a newer
+# version on Steam are downloaded. Its settings and last check live in CACHE_ROOT.
+AUTO_FILE = "auto-update.json"
+DEFAULT_INTERVAL_MINUTES = 60
+MIN_INTERVAL_MINUTES = 15
+MAX_INTERVAL_MINUTES = 24 * 60
+# What a scan's log says when the saved Steam login no longer works
+LOGIN_ERRORS = re.compile(
+    r"SteamLoginException|InvalidPassword|AccessDenied|Expired|Please enter your Steam|Steam account is required|"
+    r"Unable to retrieve user licenses",
+    re.IGNORECASE,
+)
 
 # Lancache's sizes are nginx's: k, m, g, t in powers of 1024
 UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
@@ -387,6 +399,9 @@ class Steam:
         # Parsed logs and app metadata, by file, while they do not change
         self._runs: dict[str, tuple[tuple[float, int], dict[str, Any]]] = {}
         self._infos: tuple[float, dict[int, dict[str, Any]]] | None = None
+        # The auto-update check going on: when it started its scan; and a check asked for from the page
+        self._check: dict[str, Any] | None = None
+        self._check_requested = False
 
     # --- Settings ---------------------------------------------------------------------------------------------------
 
@@ -474,6 +489,7 @@ class Steam:
                 "progress": self.progress(root, last) if running and last and last.get("finished_at") is None else None,
             },
             "service": self.containers(str(self.path)),
+            "auto_update": self.auto_state(root),
         }
 
     # --- The chosen games -------------------------------------------------------------------------------------------
@@ -783,7 +799,169 @@ class Steam:
             "apps": apps,
             "selected_ids": sorted(selected),
             "selected_bytes": sum(entry["bytes"] or 0 for entry in apps if entry["selected"]),
+            # Every app of the account (games, demos, DLC...) as of the last scan, to tell the store's owned ones
+            "owned_ids": sorted(infos),
         }
+
+    # --- Auto-update ------------------------------------------------------------------------------------------------
+
+    def auto_settings(self, root: Path) -> dict[str, Any]:
+        try:
+            saved = json.loads((root / AUTO_FILE).read_text())
+        except (OSError, ValueError):
+            saved = {}
+        return {
+            "enabled": bool(saved.get("enabled", True)),
+            "interval_minutes": int(saved.get("interval_minutes", DEFAULT_INTERVAL_MINUTES)),
+            "last_check": saved.get("last_check"),
+            # Set when the saved Steam login stopped working: no more checks until it changes or one is asked for
+            "paused": saved.get("paused"),
+            "login_mtime": saved.get("login_mtime"),
+        }
+
+    def save_auto(self, root: Path, settings: dict[str, Any]) -> None:
+        tmp = root / f"{AUTO_FILE}.tmp"
+        tmp.write_text(json.dumps(settings))
+        os.replace(tmp, root / AUTO_FILE)
+
+    def set_auto(self, enabled: bool | None, interval_minutes: int | None) -> dict[str, Any]:
+        root = self.cache_root()
+        settings = self.auto_settings(root)
+        if enabled is not None:
+            settings["enabled"] = enabled
+        if interval_minutes is not None:
+            if not MIN_INTERVAL_MINUTES <= interval_minutes <= MAX_INTERVAL_MINUTES:
+                raise SteamError(400, f"The interval is {MIN_INTERVAL_MINUTES} to {MAX_INTERVAL_MINUTES} minutes")
+            settings["interval_minutes"] = interval_minutes
+        self.save_auto(root, settings)
+        return self.auto_state(root)
+
+    def request_check(self) -> dict[str, Any]:
+        root = self.cache_root()
+        if not (root / "prefill-config" / "account.config").is_file():
+            raise SteamError(409, "Steam is not logged in yet: run select-apps on the server first (README)")
+        if self._check:
+            raise SteamError(409, "A check is already going on")
+        self._check_requested = True
+        return {"status": "requested"}
+
+    def auto_state(self, root: Path) -> dict[str, Any]:
+        settings = self.auto_settings(root)
+        last = settings["last_check"]
+        next_check = None
+        if settings["enabled"] and not settings["paused"]:
+            if last and last.get("at"):
+                at = datetime.fromisoformat(last["at"])
+                next_check = iso(at + timedelta(minutes=settings["interval_minutes"]))
+            else:
+                next_check = iso(datetime.now(UTC))
+        return {
+            "enabled": settings["enabled"],
+            "interval_minutes": settings["interval_minutes"],
+            "last_check": last,
+            "next_check_at": next_check,
+            "checking": self._check is not None or self._check_requested,
+            "paused": settings["paused"],
+        }
+
+    def _finish_check(self, root: Path, settings: dict[str, Any], result: str, **extra: Any) -> None:
+        settings["last_check"] = {
+            "at": iso(datetime.now(UTC)),
+            "result": result,
+            "updates": extra.get("updates", []),
+            "not_cached": extra.get("not_cached", []),
+            "error": extra.get("error"),
+        }
+        self.save_auto(root, settings)
+        self._check = None
+
+    def auto_tick(self, now: float | None = None) -> str | None:
+        """One step of the auto-update, called every half minute by the agent: starts a check when it is due, and when
+        its scan ends, downloads the updates of the chosen games the cache already has. Returns what it did."""
+        now = time.time() if now is None else now
+        try:
+            root = self.cache_root()
+        except SteamError:
+            return None
+        settings = self.auto_settings(root)
+        login = root / "prefill-config" / "account.config"
+
+        if self._check:
+            if self.running():
+                return "waiting"
+            last = self.last_status(root) or {}
+            started = last.get("started_at")
+            try:
+                ours = bool(started) and datetime.fromisoformat(started).timestamp() >= self._check["started"] - 5
+            except ValueError:
+                ours = False
+            if not ours or last.get("mode") != "scan" or last.get("exit_code") != 0:
+                log = Path(str(last.get("log_file", "")))
+                try:
+                    text = log.read_text(errors="replace") if ours and log.is_file() else ""
+                except OSError:
+                    text = ""
+                if LOGIN_ERRORS.search(text):
+                    settings["paused"] = "login"
+                    settings["login_mtime"] = login.stat().st_mtime if login.exists() else None
+                    self._finish_check(root, settings, "login_failed", error="The saved Steam login no longer works")
+                    return "login_failed"
+                self._finish_check(root, settings, "failed", error=f"The scan ended with {last.get('exit_code')}")
+                return "failed"
+            library = self.library()
+            chosen = [app for app in library["apps"] if app["selected"] and app["state"] == "needs_download"]
+            # Updates are the chosen games the cache had; the others were never downloaded and wait for a click
+            updates = [app for app in chosen if app["last_downloaded_at"] and app["app_id"]]
+            not_cached = [app["name"] for app in chosen if not app["last_downloaded_at"]]
+            names = [app["name"] for app in updates]
+            if updates and settings["enabled"]:
+                try:
+                    self.start("download", [app["app_id"] for app in updates])
+                except SteamError as err:
+                    self._finish_check(root, settings, "failed", updates=names, error=err.detail)
+                    return "failed"
+                self._finish_check(root, settings, "downloading", updates=names, not_cached=not_cached)
+                return "downloading"
+            result = "updates_available" if updates else "up_to_date"
+            self._finish_check(root, settings, result, updates=names, not_cached=not_cached)
+            return result
+
+        requested = self._check_requested
+        if settings["paused"] == "login" and not requested:
+            # A new login (account.config changed) lifts the pause
+            if login.exists() and login.stat().st_mtime != settings.get("login_mtime"):
+                settings["paused"] = None
+                self.save_auto(root, settings)
+            else:
+                return None
+        last_at = (settings["last_check"] or {}).get("at")
+        due = requested or (
+            settings["enabled"]
+            and (
+                not last_at
+                or now - datetime.fromisoformat(last_at).timestamp()
+                >= settings["interval_minutes"] * 60
+            )
+        )
+        if not due:
+            return None
+        if self.running():
+            return None  # Never while something runs: it checks again on the next step
+        self._check_requested = False
+        if not login.is_file():
+            return None
+        if not requested and not self.selection(root):
+            self._finish_check(root, settings, "nothing_chosen")
+            return "nothing_chosen"
+        settings["paused"] = None
+        self.save_auto(root, settings)
+        try:
+            self.start("scan")
+        except SteamError as err:
+            self._finish_check(root, settings, "failed", error=err.detail)
+            return "failed"
+        self._check = {"started": now}
+        return "scanning"
 
     # --- Cache hits -------------------------------------------------------------------------------------------------
 

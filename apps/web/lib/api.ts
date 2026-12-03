@@ -443,6 +443,26 @@ export type SteamProgress = {
   speed: { now_bytes_per_second: number; average_bytes_per_second: number; eta_seconds: number | null } | null;
 };
 
+export type SteamAutoUpdate = {
+  enabled: boolean;
+  interval_minutes: number;
+  last_check: {
+    at: string;
+    /** up_to_date, updates_available (off), downloading, nothing_chosen, failed, login_failed */
+    result: string;
+    /** Chosen games in the cache with a newer version on Steam. */
+    updates: string[];
+    /** Chosen games never downloaded: left for a click. */
+    not_cached: string[];
+    error: string | null;
+  } | null;
+  /** Null while it is off or paused. */
+  next_check_at: string | null;
+  checking: boolean;
+  /** "login" when the saved Steam login stopped working. */
+  paused: string | null;
+};
+
 export type SteamStatus = {
   cache_root: string;
   /** Null until the first measure ends; measured at most every 5 minutes. */
@@ -462,6 +482,7 @@ export type SteamStatus = {
     progress: SteamProgress | null;
   };
   service: ServiceStatus;
+  auto_update: SteamAutoUpdate;
 };
 
 export type SteamPrefillLog = {
@@ -489,6 +510,37 @@ export type SteamApps = {
   apps: SteamApp[];
   selected_ids: number[];
   selected_bytes: number;
+  /** Every app of the account as of the last scan, to tell the store's owned ones. */
+  owned_ids: number[];
+};
+
+export type SteamStoreItem = {
+  app_id: number;
+  name: string;
+  image: string | null;
+  /** Null when free or without a price; cents. */
+  price: { currency: string; initial: number; final: number; discount_percent: number } | null;
+  platforms: Record<string, boolean>;
+  owned: boolean;
+  selected: boolean;
+};
+
+export type SteamStoreApp = {
+  app_id: number;
+  name: string;
+  type: string;
+  is_free: boolean;
+  header_image: string | null;
+  short_description: string;
+  price: string | null;
+  discount_percent: number;
+  platforms: Record<string, boolean>;
+  release_date: string | null;
+  genres: string[];
+  developers: string[];
+  owned: boolean;
+  selected: boolean;
+  store_url: string;
 };
 
 export type SteamRun = {

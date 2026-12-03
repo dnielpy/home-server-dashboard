@@ -1,3 +1,5 @@
+import httpx
+
 LAST = {
     "mode": "download",
     "app_ids": [],
@@ -32,6 +34,14 @@ STATUS = {
     "disk": {"total": 1000, "used": 400, "free": 600},
     "prefill": {"running": True, "last": LAST, "logged_in": True, "has_selection": True, "progress": PROGRESS},
     "service": {"deployed": True, "up": True, "since": "2026-12-03T20:00:00Z", "detail": None, "containers": []},
+    "auto_update": {
+        "enabled": True,
+        "interval_minutes": 60,
+        "last_check": None,
+        "next_check_at": None,
+        "checking": False,
+        "paused": None,
+    },
 }
 APPS = {
     "scanned_at": "2026-12-03T21:23:21Z",
@@ -148,13 +158,159 @@ def test_history_log_and_stats(client, upstreams) -> None:
         "error": None,
         "apps": [{"name": "Dota 2", "bytes": 5, "result": "downloaded", "error": None, "duration_seconds": 2401}],
     }
-    calls = upstreams(agent={
-        "/steam/history": {"runs": [run]},
-        "/steam/prefill/log": {"file": "a.log", "lines": ["x"], "total_lines": 1},
-        "/steam/cache/stats": {"last_24h": window, "last_7d": window, "log_found": True},
-    })
+    calls = upstreams(
+        agent={
+            "/steam/history": {"runs": [run]},
+            "/steam/prefill/log": {"file": "a.log", "lines": ["x"], "total_lines": 1},
+            "/steam/cache/stats": {"last_24h": window, "last_7d": window, "log_found": True},
+        }
+    )
 
     assert client.get("/steam/history").json()["runs"][0]["duration_seconds"] == 2409
     assert client.get("/steam/prefill/log?lines=50").json()["lines"] == ["x"]
     assert calls[1].url.params["lines"] == "50"
     assert client.get("/steam/cache/stats").json()["last_7d"]["prefill_bytes"] == 5
+
+
+AUTO = {
+    "enabled": True,
+    "interval_minutes": 60,
+    "last_check": {
+        "at": "2026-12-03T22:00:00Z",
+        "result": "downloading",
+        "updates": ["Dota 2"],
+        "not_cached": [],
+        "error": None,
+    },
+    "next_check_at": "2026-12-03T23:00:00Z",
+    "checking": False,
+    "paused": None,
+}
+
+
+def test_status_has_the_auto_update(client, upstreams) -> None:
+    upstreams(agent={"/steam/status": {**STATUS, "auto_update": AUTO}})
+
+    body = client.get("/steam/status").json()
+
+    assert body["auto_update"]["last_check"]["updates"] == ["Dota 2"]
+
+
+def test_set_auto_update(client, upstreams) -> None:
+    calls = upstreams(agent={"/steam/auto-update": {**AUTO, "enabled": False, "interval_minutes": 120}})
+
+    body = client.put("/steam/auto-update", json={"enabled": False, "interval_minutes": 120}).json()
+
+    assert body["enabled"] is False
+    assert calls[0].url.params["enabled"] == "false"
+    assert calls[0].url.params["interval_minutes"] == "120"
+    assert client.put("/steam/auto-update", json={"interval_minutes": 5}).status_code == 422
+
+
+def test_check_now(client, upstreams) -> None:
+    calls = upstreams(agent={"/steam/auto-update/check": {"status": "requested"}})
+
+    assert client.post("/steam/auto-update/check").status_code == 202
+    assert calls[0].url.path == "/steam/auto-update/check"
+
+
+def store(monkeypatch, routes: dict) -> list:
+    """Points the store at a fake Steam store answering each path from `routes`."""
+    from app.clients import steamstore
+
+    seen = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=routes[request.url.path])
+
+    fake = steamstore.SteamStore()
+    fake.http = httpx.AsyncClient(base_url=steamstore.STORE_URL, transport=httpx.MockTransport(handle))
+    monkeypatch.setattr("app.routers.steam.STORE", fake)
+    return seen
+
+
+SEARCH = {
+    "total": 2,
+    "items": [
+        {
+            "type": "app",
+            "name": "Dota 2",
+            "id": 570,
+            "tiny_image": "https://x/570.jpg",
+            "platforms": {"windows": True, "mac": True, "linux": True},
+        },
+        {
+            "type": "app",
+            "name": "Portal 2",
+            "id": 620,
+            "price": {"currency": "USD", "initial": 999, "final": 999},
+            "tiny_image": "https://x/620.jpg",
+            "platforms": {"windows": True, "mac": False, "linux": True},
+        },
+    ],
+}
+
+
+def test_store_search_marks_owned_and_chosen(client, upstreams, monkeypatch) -> None:
+    upstreams(agent={"/steam/apps": {**APPS, "owned_ids": [570, 440]}})
+    seen = store(monkeypatch, {"/api/storesearch/": SEARCH})
+
+    body = client.get("/steam/store/search?term=dota").json()
+
+    assert [(item["app_id"], item["owned"], item["selected"]) for item in body["items"]] == [
+        (570, True, True),
+        (620, False, False),
+    ]
+    assert body["items"][0]["price"] is None
+    assert body["items"][1]["price"]["final"] == 999
+    assert seen[0].url.params["term"] == "dota"
+    assert seen[0].url.params["cc"] == "US"
+
+    # Kept a few minutes: the same search does not ask the store again
+    client.get("/steam/store/search?term=dota")
+    assert len(seen) == 1
+
+
+def test_store_search_without_the_agent(client, upstreams, monkeypatch) -> None:
+    upstreams(agent={})
+    store(monkeypatch, {"/api/storesearch/": SEARCH})
+
+    body = client.get("/steam/store/search?term=dota").json()
+
+    assert body["items"][0]["owned"] is False
+
+
+def test_store_app(client, upstreams, monkeypatch) -> None:
+    upstreams(agent={"/steam/apps": {**APPS, "owned_ids": [570]}})
+    details = {
+        "620": {
+            "success": True,
+            "data": {
+                "type": "game",
+                "name": "Portal 2",
+                "is_free": False,
+                "header_image": "https://x/header.jpg",
+                "short_description": "Puzzles.",
+                "price_overview": {"final_formatted": "$9.99", "discount_percent": 0},
+                "platforms": {"windows": True},
+                "release_date": {"date": "18 Apr, 2011"},
+                "genres": [{"description": "Action"}],
+                "developers": ["Valve"],
+            },
+        }
+    }
+    store(monkeypatch, {"/api/appdetails": details})
+
+    body = client.get("/steam/store/app/620").json()
+
+    assert body["price"] == "$9.99"
+    assert body["owned"] is False
+    assert body["store_url"] == "https://store.steampowered.com/app/620"
+
+
+def test_store_app_unknown(client, upstreams, monkeypatch) -> None:
+    upstreams(agent={})
+    store(monkeypatch, {"/api/appdetails": {"1": {"success": False}}})
+
+    assert client.get("/steam/store/app/1").status_code == 404

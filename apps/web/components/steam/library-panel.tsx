@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { Badge } from "@/components/dashboard/card";
 import { DownloadIcon } from "@/components/icons/download-icon";
@@ -12,12 +12,39 @@ import { Panel, PanelEmpty } from "@/components/ui/panel";
 import type { SteamApp, SteamApps } from "@/lib/api";
 import { formatBytes, formatSince } from "@/lib/format";
 
+/** A game's cover on Steam's CDN, by its id. */
+export function headerImage(appId: number): string {
+  return `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`;
+}
+
+const FILTERS = {
+  all: { label: "All", test: () => true },
+  chosen: { label: "Chosen", test: (app: SteamApp) => app.selected },
+  cached: { label: "In cache", test: (app: SteamApp) => app.state === "up_to_date" },
+  updates: {
+    label: "Update available",
+    test: (app: SteamApp) => app.state === "needs_download" && app.last_downloaded_at !== null,
+  },
+  missing: {
+    label: "Not cached",
+    test: (app: SteamApp) => app.state === "needs_download" && app.last_downloaded_at === null,
+  },
+} as const;
+
+type Filter = keyof typeof FILTERS;
+
 function StateBadge({ app }: { app: SteamApp }) {
   switch (app.state) {
     case "up_to_date":
       return <Badge tone="green">✓ In cache</Badge>;
     case "needs_download":
-      return <Badge tone="amber">{app.last_downloaded_at ? "Update" : "Not cached"}</Badge>;
+      return app.last_downloaded_at ? (
+        <Badge tone="amber" live>
+          Update available
+        </Badge>
+      ) : (
+        <Badge tone="amber">Not cached</Badge>
+      );
     case "unavailable":
       return <Badge tone="zinc">Nothing for Windows</Badge>;
     case "downloaded":
@@ -43,6 +70,14 @@ export function LibraryPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   // Ticks shown straight away, before the list is read again
   const [pending, setPending] = useState<Record<number, boolean>>({});
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const shown = useMemo(() => {
+    const words = query.trim().toLowerCase();
+    return (library?.apps ?? []).filter(
+      (app) => FILTERS[filter].test(app) && (!words || app.name.toLowerCase().includes(words)),
+    );
+  }, [library, query, filter]);
 
   async function act(key: string, call: () => Promise<unknown>) {
     setBusy(key);
@@ -112,8 +147,38 @@ export function LibraryPanel({
           </PanelEmpty>
         )}
         {library && library.apps.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search the library"
+              aria-label="Search the library"
+              className="glass min-w-48 flex-1 rounded-xl px-3 py-1.5 text-sm text-foreground placeholder:text-muted"
+            />
+            {(Object.keys(FILTERS) as Filter[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                aria-pressed={filter === key}
+                className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                  filter === key
+                    ? "bg-emerald-500/12 text-emerald-700 ring-1 ring-emerald-500/30 ring-inset dark:text-emerald-300"
+                    : "glass text-muted hover:text-foreground"
+                }`}
+              >
+                {FILTERS[key].label} ({library.apps.filter(FILTERS[key].test).length})
+              </button>
+            ))}
+          </div>
+        )}
+        {library && library.apps.length > 0 && shown.length === 0 && (
+          <PanelEmpty height={80}>No games match.</PanelEmpty>
+        )}
+        {shown.length > 0 && (
           <ul className="flex flex-col divide-y divide-surface-border">
-            {library.apps.map((app) => {
+            {shown.map((app) => {
               const selected = app.app_id !== null ? (pending[app.app_id] ?? app.selected) : app.selected;
               return (
                 <li key={app.name} className="flex flex-wrap items-center gap-3 py-2.5">
@@ -125,6 +190,15 @@ export function LibraryPanel({
                     aria-label={`Choose ${app.name}`}
                     className="h-4 w-4 accent-emerald-500"
                   />
+                  {app.app_id !== null ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- Steam's CDN, not this app's images
+                    <img
+                      src={headerImage(app.app_id)}
+                      alt=""
+                      loading="lazy"
+                      className="hidden h-9 w-[77px] shrink-0 rounded-md object-cover sm:block"
+                    />
+                  ) : null}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-foreground">{app.name}</span>
                     <span className="block text-xs text-muted tabular-nums">
@@ -152,6 +226,9 @@ export function LibraryPanel({
             })}
           </ul>
         )}
+        <p className="text-xs text-muted">
+          Bought or added a game on Steam? Press Read library to list it here.
+        </p>
       </div>
     </Panel>
   );

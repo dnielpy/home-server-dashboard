@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from app.clients.upstream import Upstream, UpstreamError
 from app.schemas import (
     SteamAppsOut,
+    SteamAutoUpdateOut,
     SteamCacheStatsOut,
     SteamHistoryOut,
     SteamPrefillLogOut,
@@ -63,3 +64,19 @@ async def set_selection(upstream: Upstream, app_ids: list[int]) -> SteamSelectio
 
 async def cache_stats(upstream: Upstream) -> SteamCacheStatsOut:
     return SteamCacheStatsOut.model_validate(await _call(upstream, "GET", "/steam/cache/stats"))
+
+
+async def auto_update(upstream: Upstream) -> SteamAutoUpdateOut:
+    return SteamAutoUpdateOut.model_validate(await _call(upstream, "GET", "/steam/auto-update"))
+
+
+async def set_auto_update(upstream: Upstream, enabled: bool | None, interval_minutes: int | None) -> SteamAutoUpdateOut:
+    params = {
+        "enabled": None if enabled is None else ("true" if enabled else "false"),
+        "interval_minutes": interval_minutes,
+    }
+    return SteamAutoUpdateOut.model_validate(await _call(upstream, "POST", "/steam/auto-update", **params))
+
+
+async def check_now(upstream: Upstream) -> None:
+    await _call(upstream, "POST", "/steam/auto-update/check")

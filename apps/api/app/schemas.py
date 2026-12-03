@@ -455,6 +455,33 @@ class SteamPrefillOut(BaseModel):
     progress: SteamProgressOut | None = None
 
 
+class SteamLastCheckOut(BaseModel):
+    at: datetime
+    # up_to_date, updates_available (auto-update off), downloading (the updates), nothing_chosen, failed, login_failed
+    result: str
+    # The chosen games in the cache with a newer version on Steam
+    updates: list[str] = []
+    # The chosen games never downloaded: auto-update leaves them for a click
+    not_cached: list[str] = []
+    error: str | None = None
+
+
+class SteamAutoUpdateOut(BaseModel):
+    enabled: bool
+    interval_minutes: int
+    last_check: SteamLastCheckOut | None
+    # None while it is off or paused
+    next_check_at: datetime | None
+    checking: bool
+    # "login" when the saved Steam login stopped working: it waits for a new one
+    paused: str | None
+
+
+class SteamAutoUpdateIn(BaseModel):
+    enabled: bool | None = None
+    interval_minutes: Annotated[int, Field(ge=15, le=1440)] | None = None
+
+
 class SteamStatusOut(BaseModel):
     cache_root: str
     # None until the first measure ends; measured at most every 5 minutes
@@ -466,6 +493,7 @@ class SteamStatusOut(BaseModel):
     disk: SteamDiskOut | None
     prefill: SteamPrefillOut
     service: ServiceStatusOut
+    auto_update: SteamAutoUpdateOut
 
 
 class SteamPrefillLogOut(BaseModel):
@@ -495,6 +523,8 @@ class SteamAppsOut(BaseModel):
     apps: list[SteamAppOut]
     selected_ids: list[int]
     selected_bytes: int
+    # Every app of the account as of the last scan (games, demos, DLC), to tell the store's owned ones
+    owned_ids: list[int] = []
 
 
 class SteamSelectionIn(BaseModel):
@@ -548,3 +578,45 @@ class SteamCacheStatsOut(BaseModel):
     last_24h: SteamCacheWindowOut
     last_7d: SteamCacheWindowOut
     log_found: bool
+
+
+class SteamStorePriceOut(BaseModel):
+    currency: str
+    # In cents
+    initial: int
+    final: int
+    discount_percent: int = 0
+
+
+class SteamStoreItemOut(BaseModel):
+    app_id: int
+    name: str
+    image: str | None
+    # None when it is free or has no price (yet)
+    price: SteamStorePriceOut | None
+    platforms: dict[str, bool]
+    owned: bool
+    selected: bool
+
+
+class SteamStoreSearchOut(BaseModel):
+    term: str
+    items: list[SteamStoreItemOut]
+
+
+class SteamStoreAppOut(BaseModel):
+    app_id: int
+    name: str
+    type: str
+    is_free: bool
+    header_image: str | None
+    short_description: str
+    price: str | None
+    discount_percent: int = 0
+    platforms: dict[str, bool]
+    release_date: str | None
+    genres: list[str]
+    developers: list[str]
+    owned: bool
+    selected: bool
+    store_url: str

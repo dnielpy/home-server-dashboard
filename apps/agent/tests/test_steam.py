@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import time
@@ -419,3 +420,148 @@ def test_progress_of_a_scan(project) -> None:
 
     assert body["phase"] == "scanning"
     assert body["current"] is None
+
+
+# --- Auto-update ----------------------------------------------------------------------------------------------------
+
+
+class Switchable(FakeRun):
+    """A FakeRun whose service is running or not as the test says."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.active = False
+
+    def __call__(self, args, cwd=None, timeout=30, env=None):
+        if " ".join(args).startswith("systemctl --user show steam-prefill.service -p ActiveState"):
+            self.calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "active\n" if self.active else "inactive\n", "")
+        return super().__call__(args, cwd, timeout, env)
+
+
+def finish_scan(project: Path, log_text: str, exit_code: int = 0) -> None:
+    """What prefill.sh leaves when a scan it started ends now."""
+    root = root_of(project)
+    now = datetime.now(UTC)
+    log = root / "prefill-logs" / f"{now:%Y-%m-%d_%H%M%S}_scan.log"
+    log.write_text(log_text)
+    (root / "prefill-status.json").write_text(
+        json.dumps(
+            {
+                "mode": "scan",
+                "app_ids": [],
+                "started_at": now.isoformat(),
+                "finished_at": now.isoformat(),
+                "exit_code": exit_code,
+                "cancelled": False,
+                "log_file": str(log),
+            }
+        )
+    )
+
+
+def test_auto_update_downloads_the_updates_of_cached_chosen_games(project) -> None:
+    root = root_of(project)
+    logged_in(project, [570, 440])
+    for app_id, name in [(570, "Dota 2"), (440, "Team Fortress 2")]:
+        app_info(project, app_id, name)
+    # Dota 2 is in the cache; Team Fortress 2 never was
+    (root / "prefill-logs" / "2026-12-01_200000_download.log").write_text(
+        "[8:00:01 PM] Starting Dota 2\n[8:00:02 PM] Downloading 35.77 GiB from 85046 chunks\n"
+        "[8:40:00 PM] Finished downloading 35.77 GiB in 39:58 - 1 Mbit/s\n[8:40:01 PM] Prefill complete!\n"
+    )
+    run = Switchable()
+    s = make(project, run)
+
+    # Never checked: due now, it starts a scan
+    assert s.auto_tick() == "scanning"
+    assert json.loads((root / "prefill-request.json").read_text()) == {"mode": "scan"}
+    run.active = True
+    assert s.auto_tick() == "waiting"
+    assert s.auto_state(root)["checking"] is True
+
+    # The scan finds both need downloading: only Dota 2's update is downloaded
+    finish_scan(
+        project,
+        "[9:00:00 PM] Starting Dota 2\n[9:00:01 PM] Downloading 1.00 GiB from 9 chunks\n"
+        "[9:00:02 PM] Starting Team Fortress 2\n[9:00:03 PM] Downloading 16.11 GiB from 32555 chunks\n"
+        "[9:00:04 PM] Prefill complete!\n",
+    )
+    run.active = False
+    assert s.auto_tick() == "downloading"
+    assert json.loads((root / "prefill-request.json").read_text()) == {"mode": "download", "app_ids": [570]}
+    state = s.auto_state(root)
+    assert state["last_check"]["result"] == "downloading"
+    assert state["last_check"]["updates"] == ["Dota 2"]
+    assert state["last_check"]["not_cached"] == ["Team Fortress 2"]
+    assert state["next_check_at"] is not None
+
+    # Not due again until the interval passes
+    assert s.auto_tick() is None
+
+
+def test_auto_update_off_only_reports(project) -> None:
+    root = root_of(project)
+    logged_in(project, [570])
+    app_info(project, 570, "Dota 2")
+    (root / "prefill-logs" / "2026-12-01_200000_download.log").write_text(
+        "[8:00:01 PM] Starting Dota 2\n[8:40:00 PM] Finished downloading 35.77 GiB in 39:58 - 1 Mbit/s\n"
+    )
+    run = Switchable()
+    s = make(project, run)
+    s.set_auto(False, None)
+
+    # Off: no check on its own, but one can be asked for
+    assert s.auto_tick() is None
+    s.request_check()
+    assert s.auto_tick() == "scanning"
+    finish_scan(
+        project,
+        "[9:00:00 PM] Starting Dota 2\n[9:00:01 PM] Downloading 1.00 GiB from 9 chunks\n[9:00:02 PM] Prefill complete!\n",
+    )
+    assert s.auto_tick() == "updates_available"
+    assert not (root / "prefill-request.json").exists() or json.loads((root / "prefill-request.json").read_text()) == {
+        "mode": "scan"
+    }
+
+
+def test_auto_update_pauses_when_the_login_fails(project) -> None:
+    root = root_of(project)
+    config = logged_in(project, [570])
+    run = Switchable()
+    s = make(project, run)
+
+    assert s.auto_tick() == "scanning"
+    finish_scan(project, "SteamPrefill.Handlers.Steam.SteamLoginException: Unable to retrieve user licenses!\n", 1)
+    assert s.auto_tick() == "login_failed"
+    assert s.auto_state(root)["paused"] == "login"
+    assert s.auto_state(root)["next_check_at"] is None
+
+    # No retrying in a loop, even when due
+    settings = json.loads((root / "auto-update.json").read_text())
+    settings["last_check"]["at"] = "2020-01-01T00:00:00Z"
+    (root / "auto-update.json").write_text(json.dumps(settings))
+    assert s.auto_tick() is None
+
+    # A new login lifts the pause
+    (config / "account.config").write_text("new token")
+    later = time.time() + 10
+    os.utime(config / "account.config", (later, later))
+    assert s.auto_tick() == "scanning"
+
+
+def test_auto_update_never_starts_while_something_runs(project) -> None:
+    logged_in(project, [570])
+    run = Switchable()
+    run.active = True
+
+    assert make(project, run).auto_tick() is None
+
+
+def test_auto_update_settings(project) -> None:
+    s = make(project)
+
+    assert s.set_auto(None, 120)["interval_minutes"] == 120
+    with pytest.raises(steam.SteamError):
+        s.set_auto(None, 5)
+    assert s.set_auto(False, None)["enabled"] is False

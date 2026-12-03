@@ -3,11 +3,13 @@
 import { useState } from "react";
 
 import { Callout } from "@/components/management/parts";
+import { AutoUpdatePanel } from "@/components/steam/auto-update-panel";
 import { HitsPanel, PrefillLogPanel } from "@/components/steam/detail-panels";
 import { DownloadsPanel } from "@/components/steam/downloads-panel";
 import { HistoryPanel } from "@/components/steam/history-panel";
 import { LibraryPanel } from "@/components/steam/library-panel";
 import { LoginNotice, SpacePanel } from "@/components/steam/status-panels";
+import { StorePanel } from "@/components/steam/store-panel";
 import { usePolled } from "@/components/steam/steam-client";
 import { PanelSkeleton } from "@/components/ui/panel";
 import { Reveal } from "@/components/ui/reveal";
@@ -23,7 +25,7 @@ export function SteamPage() {
   const refresh = () => setKick((value) => value + 1);
   const { data: status, error } = usePolled<SteamStatus>(
     "status",
-    (data) => (data?.prefill.running ? RUNNING_POLL_MS : IDLE_POLL_MS),
+    (data) => (data?.prefill.running || data?.auto_update.checking ? RUNNING_POLL_MS : IDLE_POLL_MS),
     kick,
   );
   const running = Boolean(status?.prefill.running);
@@ -61,20 +63,26 @@ export function SteamPage() {
           <SpacePanel status={status} />
         </Reveal>
       </div>
+      <Reveal index={4}>
+        <AutoUpdatePanel auto={status.auto_update} onChanged={refresh} />
+      </Reveal>
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Reveal index={4} className="min-w-0">
+        <Reveal index={5} className="min-w-0">
           <LibraryPanel library={library.data} error={library.error} running={running} onChanged={refresh} />
         </Reveal>
-        <div className="flex min-w-0 flex-col gap-4">
-          <Reveal index={5}>
-            <HitsPanel />
-          </Reveal>
-          <Reveal index={6}>
-            <HistoryPanel runs={history.data?.runs ?? null} error={history.error} />
-          </Reveal>
-        </div>
+        <Reveal index={6} className="min-w-0">
+          <StorePanel selectedIds={library.data?.selected_ids ?? []} running={running} onChanged={refresh} />
+        </Reveal>
       </div>
-      <Reveal index={7}>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <Reveal index={7} className="min-w-0">
+          <HitsPanel />
+        </Reveal>
+        <Reveal index={8} className="min-w-0">
+          <HistoryPanel runs={history.data?.runs ?? null} error={history.error} />
+        </Reveal>
+      </div>
+      <Reveal index={9}>
         <PrefillLogPanel running={running} />
       </Reveal>
     </>

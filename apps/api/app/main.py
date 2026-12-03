@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.clients.steamstore import STORE
 from app.clients.upstream import UpstreamError, Upstreams
 from app.config import get_settings
 from app.routers import astro, dashboard, files, health, management, sender, steam, telegram
@@ -31,6 +32,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         cleaner.cancel()
         await asyncio.gather(watcher, cleaner, return_exceptions=True)
         await app.state.upstreams.aclose()
+        await STORE.aclose()
 
 
 app = FastAPI(title="Home Server Dashboard API", lifespan=lifespan)

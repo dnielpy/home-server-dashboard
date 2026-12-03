@@ -837,6 +837,8 @@ def _logs(query, name):
 
 # --- Steam cache ----------------------------------------------------------------------------------------------------
 
+STEAM_TICK_SECONDS = 30
+
 # Made on first use, so the tests can point ROOT somewhere else; it keeps the cache size and the games between calls
 _STEAM: steam.Steam | None = None
 
@@ -905,6 +907,36 @@ def _steam_apps(query):
 def _steam_selection(query):
     # The chosen games are exactly the ?app_id= ones; none clears them
     return on_steam(lambda s: s.set_selection(app_ids(query)))
+
+
+@route("GET", "/steam/auto-update")
+def _steam_auto_update(query):
+    return on_steam(lambda s: s.auto_state(s.cache_root()))
+
+
+@route("POST", "/steam/auto-update")
+def _steam_set_auto_update(query):
+    enabled, interval = param(query, "enabled"), param(query, "interval_minutes")
+    if enabled not in ("", "true", "false") or (interval and not interval.isdigit()):
+        raise HttpError(400, "enabled is true or false, interval_minutes a number")
+    return on_steam(
+        lambda s: s.set_auto(enabled == "true" if enabled else None, int(interval) if interval else None)
+    )
+
+
+@route("POST", "/steam/auto-update/check")
+def _steam_check_now(query):
+    return on_steam(lambda s: s.request_check())
+
+
+def steam_auto_update() -> None:
+    """The Steam cache's auto-update, a step every half minute (steam.Steam.auto_tick)."""
+    while True:
+        try:
+            steam_project().auto_tick()
+        except Exception as err:  # noqa: BLE001 - a bad step must not end the loop
+            sys.stderr.write(f"steam auto-update: {type(err).__name__}: {err}\n")
+        time.sleep(STEAM_TICK_SECONDS)
 
 
 @route("GET", "/steam/cache/stats")
@@ -989,6 +1021,7 @@ def main() -> None:
     for name in project_names():
         FETCHES.start(name)
         JOBS.get(name)
+    threading.Thread(target=steam_auto_update, name="steam-auto-update", daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
     print(f"home-server-agent on :{PORT}, projects in {ROOT}", flush=True)
