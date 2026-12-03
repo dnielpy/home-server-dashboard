@@ -5,9 +5,10 @@ import { useState } from "react";
 import { Badge } from "@/components/dashboard/card";
 import { DownloadIcon } from "@/components/icons/download-icon";
 import { Callout, Spinner } from "@/components/management/parts";
+import { headerImage } from "@/components/steam/library-panel";
 import { callSteam, errorMessage } from "@/components/steam/steam-client";
 import { Meter } from "@/components/ui/meter";
-import type { SteamProgress, SteamStatus } from "@/lib/api";
+import type { SteamApp, SteamProgress, SteamStatus } from "@/lib/api";
 import { Panel } from "@/components/ui/panel";
 import { formatBytes, formatDuration, formatSince } from "@/lib/format";
 
@@ -34,12 +35,18 @@ function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="glass rounded-2xl px-4 py-3">
       <dt className="text-xs text-muted">{label}</dt>
-      <dd className="mt-1 text-sm font-medium text-foreground tabular-nums">{value}</dd>
+      <dd className="mt-1 text-sm font-medium whitespace-nowrap text-foreground tabular-nums">{value}</dd>
     </div>
   );
 }
 
-function Running({ progress }: { progress: SteamProgress }) {
+function Cover({ appId, className }: { appId: number | null | undefined; className: string }) {
+  if (appId === null || appId === undefined) return null;
+  // eslint-disable-next-line @next/next/no-img-element -- Steam's CDN, not this app's images
+  return <img src={headerImage(appId)} alt="" loading="lazy" className={`shrink-0 object-cover ${className}`} />;
+}
+
+function Running({ progress, ids }: { progress: SteamProgress; ids: Map<string, number> }) {
   const current = progress.current;
   return (
     <div className="flex flex-col gap-4">
@@ -49,8 +56,11 @@ function Running({ progress }: { progress: SteamProgress }) {
       </p>
       {current && (
         <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-baseline justify-between gap-3">
-            <span className="truncate text-lg font-semibold tracking-tight text-foreground">{current.name}</span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex min-w-0 items-center gap-3">
+              <Cover appId={current.app_id ?? ids.get(current.name)} className="h-12 w-[103px] rounded-lg shadow-sm" />
+              <span className="truncate text-lg font-semibold tracking-tight text-foreground">{current.name}</span>
+            </span>
             <span className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
               {current.percent !== null ? `${current.percent.toFixed(1)}%` : "…"}
             </span>
@@ -76,8 +86,9 @@ function Running({ progress }: { progress: SteamProgress }) {
               <h3 className="text-xs font-semibold tracking-[0.18em] text-muted uppercase">Next</h3>
               <ol className="mt-2 flex flex-col gap-1 text-sm text-foreground">
                 {progress.queue.map((name) => (
-                  <li key={name} className="truncate">
-                    {name}
+                  <li key={name} className="flex min-w-0 items-center gap-2">
+                    <Cover appId={ids.get(name)} className="h-6 w-[52px] rounded" />
+                    <span className="truncate">{name}</span>
                   </li>
                 ))}
               </ol>
@@ -89,7 +100,10 @@ function Running({ progress }: { progress: SteamProgress }) {
               <ul className="mt-2 flex flex-col gap-1 text-sm">
                 {progress.done.map((app) => (
                   <li key={app.name} className="flex items-center justify-between gap-2">
-                    <span className="truncate text-foreground">{app.name}</span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Cover appId={ids.get(app.name)} className="h-6 w-[52px] rounded" />
+                      <span className="truncate text-foreground">{app.name}</span>
+                    </span>
                     <span className="shrink-0 text-xs text-muted">
                       {app.result === "downloaded"
                         ? `✓ ${app.bytes !== null ? formatBytes(app.bytes) : ""}`
@@ -131,7 +145,17 @@ function lastRun(status: SteamStatus) {
 }
 
 /** The download that is running, live, with the buttons that start and cancel them. */
-export function DownloadsPanel({ status, onChanged }: { status: SteamStatus; onChanged: () => void }) {
+export function DownloadsPanel({
+  status,
+  apps,
+  onChanged,
+}: {
+  status: SteamStatus;
+  apps: SteamApp[];
+  onChanged: () => void;
+}) {
+  // The covers of the queue's games, which come by name
+  const ids = new Map(apps.flatMap((app) => (app.app_id !== null ? [[app.name, app.app_id] as const] : [])));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { running, logged_in: loggedIn, has_selection: hasSelection, progress } = status.prefill;
@@ -182,7 +206,7 @@ export function DownloadsPanel({ status, onChanged }: { status: SteamStatus; onC
     >
       <div className="flex flex-col gap-4">
         {error && <Callout tone="red">{error}</Callout>}
-        {running && progress ? <Running progress={progress} /> : running ? <p className="text-sm text-muted">Starting…</p> : lastRun(status)}
+        {running && progress ? <Running progress={progress} ids={ids} /> : running ? <p className="text-sm text-muted">Starting…</p> : lastRun(status)}
       </div>
     </Panel>
   );
