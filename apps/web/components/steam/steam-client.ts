@@ -20,10 +20,21 @@ function detail(body: unknown, status: number): string {
 
 /** Calls the Steam cache in the API through the web app's /api/steam. Throws SteamRequestError, with status 0 when the
  * web app itself could not be reached. */
-export async function callSteam<T>(path: string, method: "GET" | "POST" = "GET", signal?: AbortSignal): Promise<T> {
+export async function callSteam<T>(
+  path: string,
+  method: "GET" | "POST" | "PUT" = "GET",
+  signal?: AbortSignal,
+  body?: unknown,
+): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/steam/${path}`, { method, cache: "no-store", signal });
+    response = await fetch(`/api/steam/${path}`, {
+      method,
+      cache: "no-store",
+      signal,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new SteamRequestError(0, "Could not reach the dashboard");

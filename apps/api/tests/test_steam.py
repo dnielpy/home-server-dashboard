@@ -1,3 +1,28 @@
+LAST = {
+    "mode": "download",
+    "app_ids": [],
+    "started_at": "2026-12-03T22:00:00Z",
+    "finished_at": None,
+    "exit_code": None,
+    "cancelled": False,
+    "log_file": "/mnt/localtube/lancache/prefill-logs/2026-12-03_220000_download.log",
+}
+PROGRESS = {
+    "mode": "download",
+    "phase": "downloading",
+    "current": {
+        "name": "Dota 2",
+        "app_id": 570,
+        "started_at": "2026-12-03T22:00:05Z",
+        "total_bytes": 1000,
+        "downloaded_bytes": 250,
+        "percent": 25.0,
+        "chunks": 9,
+    },
+    "done": [{"name": "Call of Duty®", "bytes": 10, "result": "downloaded"}],
+    "queue": ["Team Fortress 2"],
+    "speed": {"now_bytes_per_second": 50, "average_bytes_per_second": 40, "eta_seconds": 15},
+}
 STATUS = {
     "cache_root": "/mnt/localtube/lancache",
     "cache_bytes": 1234,
@@ -5,38 +30,45 @@ STATUS = {
     "limit_bytes": 500 * 1024**3,
     "min_free_bytes": 20 * 1024**3,
     "disk": {"total": 1000, "used": 400, "free": 600},
-    "prefill": {
-        "running": False,
-        "last": {
-            "started_at": "2026-12-03T03:00:00-04:00",
-            "finished_at": "2026-12-03T03:20:00-04:00",
-            "exit_code": 0,
-            "log_file": "/mnt/localtube/lancache/prefill-logs/2026-12-03_0300.log",
-        },
-        "logged_in": True,
-        "has_selection": True,
-    },
+    "prefill": {"running": True, "last": LAST, "logged_in": True, "has_selection": True, "progress": PROGRESS},
     "service": {"deployed": True, "up": True, "since": "2026-12-03T20:00:00Z", "detail": None, "containers": []},
+}
+APPS = {
+    "scanned_at": "2026-12-03T21:23:21Z",
+    "scanning": False,
+    "apps": [
+        {
+            "app_id": 570,
+            "name": "Dota 2",
+            "bytes": 38407745044,
+            "state": "needs_download",
+            "last_downloaded_at": None,
+            "selected": True,
+        }
+    ],
+    "selected_ids": [570],
+    "selected_bytes": 38407745044,
 }
 
 
-def test_status(client, upstreams) -> None:
+def test_status_with_progress(client, upstreams) -> None:
     upstreams(agent={"/steam/status": STATUS})
 
     body = client.get("/steam/status").json()
 
-    assert body["cache_bytes"] == 1234
-    assert body["prefill"]["last"]["exit_code"] == 0
-    assert body["service"]["up"] is True
+    assert body["prefill"]["progress"]["current"]["percent"] == 25.0
+    assert body["prefill"]["progress"]["queue"] == ["Team Fortress 2"]
+    assert body["prefill"]["progress"]["speed"]["eta_seconds"] == 15
 
 
-def test_status_before_the_first_prefill(client, upstreams) -> None:
-    upstreams(agent={"/steam/status": {**STATUS, "cache_bytes": None, "prefill": {**STATUS["prefill"], "last": None}}})
+def test_status_before_any_run(client, upstreams) -> None:
+    prefill = {**STATUS["prefill"], "running": False, "last": None, "progress": None}
+    upstreams(agent={"/steam/status": {**STATUS, "cache_bytes": None, "prefill": prefill}})
 
     body = client.get("/steam/status").json()
 
-    assert body["cache_bytes"] is None
     assert body["prefill"]["last"] is None
+    assert body["prefill"]["progress"] is None
 
 
 def test_not_installed_is_passed_through(client, upstreams) -> None:
@@ -48,57 +80,81 @@ def test_not_installed_is_passed_through(client, upstreams) -> None:
     assert response.json()["detail"] == "steam-cache is not installed"
 
 
-def test_run_prefill(client, upstreams) -> None:
+def test_run_every_chosen_game(client, upstreams) -> None:
     calls = upstreams(agent={"/steam/prefill/run": {"status": "started"}})
 
     assert client.post("/steam/prefill/run").status_code == 202
     assert calls[0].method == "POST"
+    assert "app_id" not in calls[0].url.params
 
 
-def test_apps_without_login(client, upstreams) -> None:
-    upstreams(agent={"/steam/apps": (409, {"detail": "Steam is not logged in yet"})})
+def test_run_one_game(client, upstreams) -> None:
+    calls = upstreams(agent={"/steam/prefill/run": {"status": "started"}})
 
-    response = client.get("/steam/apps")
+    assert client.post("/steam/prefill/run", json={"app_ids": [570]}).status_code == 202
+    assert calls[0].url.params.get_list("app_id") == ["570"]
+
+
+def test_run_that_cannot_start(client, upstreams) -> None:
+    upstreams(agent={"/steam/prefill/run": (409, {"detail": "The prefill is already running"})})
+
+    response = client.post("/steam/prefill/run")
 
     assert response.status_code == 409
-    assert "logged in" in response.json()["detail"]
+    assert response.json()["detail"] == "The prefill is already running"
 
 
-def test_apps_failure_detail(client, upstreams) -> None:
-    upstreams(agent={"/steam/apps": (502, {"detail": "select-apps status failed: login expired"})})
+def test_cancel_and_scan(client, upstreams) -> None:
+    calls = upstreams(agent={"/steam/prefill/cancel": {"status": "stopping"}, "/steam/scan": {"status": "started"}})
 
-    response = client.get("/steam/apps")
-
-    assert response.status_code == 502
-    assert response.json()["detail"] == "select-apps status failed: login expired"
-
-
-def test_apps_fresh(client, upstreams) -> None:
-    calls = upstreams(
-        agent={
-            "/steam/apps": {
-                "apps": [{"name": "Dota 2", "bytes": 5}],
-                "total_bytes": 5,
-                "checked_at": "2026-12-03T20:00:00Z",
-            }
-        }
-    )
-
-    body = client.get("/steam/apps?fresh=true").json()
-
-    assert body["apps"][0]["name"] == "Dota 2"
-    assert calls[0].url.params["fresh"] == "true"
+    assert client.post("/steam/prefill/cancel").status_code == 202
+    assert client.post("/steam/scan").status_code == 202
+    assert [call.url.path for call in calls] == ["/steam/prefill/cancel", "/steam/scan"]
 
 
-def test_log_and_stats(client, upstreams) -> None:
-    window = {"hits": 3, "misses": 1, "hit_bytes": 300, "miss_bytes": 100}
-    calls = upstreams(
-        agent={
-            "/steam/prefill/log": {"file": "a.log", "lines": ["x"], "total_lines": 1},
-            "/steam/cache/stats": {"last_24h": window, "last_7d": window, "log_found": True},
-        }
-    )
+def test_apps(client, upstreams) -> None:
+    upstreams(agent={"/steam/apps": APPS})
 
+    body = client.get("/steam/apps").json()
+
+    assert body["apps"][0]["state"] == "needs_download"
+    assert body["selected_ids"] == [570]
+
+
+def test_set_selection(client, upstreams) -> None:
+    calls = upstreams(agent={"/steam/selection": {"app_ids": [440, 570]}})
+
+    body = client.put("/steam/selection", json={"app_ids": [570, 440]}).json()
+
+    assert body == {"app_ids": [440, 570]}
+    assert calls[0].url.params.get_list("app_id") == ["570", "440"]
+
+
+def test_selection_rejects_bad_ids(client, upstreams) -> None:
+    upstreams(agent={})
+
+    assert client.put("/steam/selection", json={"app_ids": [0]}).status_code == 422
+
+
+def test_history_log_and_stats(client, upstreams) -> None:
+    window = {"hits": 3, "misses": 1, "hit_bytes": 300, "miss_bytes": 100, "prefill_bytes": 5}
+    run = {
+        "file": "a.log",
+        "mode": "download",
+        "started_at": "2026-12-03T22:00:00Z",
+        "finished_at": "2026-12-03T22:40:09Z",
+        "duration_seconds": 2409,
+        "result": "ok",
+        "error": None,
+        "apps": [{"name": "Dota 2", "bytes": 5, "result": "downloaded", "error": None, "duration_seconds": 2401}],
+    }
+    calls = upstreams(agent={
+        "/steam/history": {"runs": [run]},
+        "/steam/prefill/log": {"file": "a.log", "lines": ["x"], "total_lines": 1},
+        "/steam/cache/stats": {"last_24h": window, "last_7d": window, "log_found": True},
+    })
+
+    assert client.get("/steam/history").json()["runs"][0]["duration_seconds"] == 2409
     assert client.get("/steam/prefill/log?lines=50").json()["lines"] == ["x"]
-    assert calls[0].url.params["lines"] == "50"
-    assert client.get("/steam/cache/stats").json()["last_7d"]["hits"] == 3
+    assert calls[1].url.params["lines"] == "50"
+    assert client.get("/steam/cache/stats").json()["last_7d"]["prefill_bytes"] == 5

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 BatteryState = Literal["full", "charging", "discharging", "idle", "unknown"]
 
@@ -398,11 +398,51 @@ class SteamDiskOut(BaseModel):
 
 
 class SteamPrefillLastOut(BaseModel):
+    # download (the chosen games, or `app_ids` only) or scan (the library, without downloading)
+    mode: Literal["download", "scan"] = "download"
+    app_ids: list[int] = []
     started_at: datetime
     # None while it runs
     finished_at: datetime | None = None
     exit_code: int | None = None
+    cancelled: bool = False
     log_file: str | None = None
+
+
+class SteamCurrentOut(BaseModel):
+    name: str
+    app_id: int | None
+    started_at: datetime | None
+    # The prefill's size for the game, None until it has worked it out
+    total_bytes: int | None
+    # What Lancache logged for the prefill's requests since the game started
+    downloaded_bytes: int
+    percent: float | None
+    chunks: int | None
+
+
+class SteamDoneOut(BaseModel):
+    name: str
+    bytes: int | None
+    # downloaded, failed, no_depots (nothing for Windows), listed (a scan's)
+    result: str
+
+
+class SteamSpeedOut(BaseModel):
+    # Over the last 10 seconds, and since the game started
+    now_bytes_per_second: int
+    average_bytes_per_second: int
+    eta_seconds: int | None
+
+
+class SteamProgressOut(BaseModel):
+    mode: Literal["download", "scan"]
+    phase: Literal["starting", "preparing", "downloading", "scanning"]
+    current: SteamCurrentOut | None
+    done: list[SteamDoneOut]
+    # The chosen games it has not got to yet, in the order it goes through them
+    queue: list[str]
+    speed: SteamSpeedOut | None
 
 
 class SteamPrefillOut(BaseModel):
@@ -411,6 +451,8 @@ class SteamPrefillOut(BaseModel):
     last: SteamPrefillLastOut | None
     logged_in: bool
     has_selection: bool
+    # While it runs
+    progress: SteamProgressOut | None = None
 
 
 class SteamStatusOut(BaseModel):
@@ -434,23 +476,72 @@ class SteamPrefillLogOut(BaseModel):
 
 
 class SteamAppOut(BaseModel):
+    # None when the last scan did not give the id of its name
+    app_id: int | None
     name: str
-    # Download size, smaller than installed: Steam compresses the files
-    bytes: int
+    # The prefill's download size, smaller than installed: Steam compresses the files
+    bytes: int | None
+    # up_to_date (the cache has its latest version), needs_download, unavailable (nothing for Windows),
+    # downloaded (not scanned since), unknown (never reached)
+    state: Literal["up_to_date", "needs_download", "unavailable", "downloaded", "unknown"]
+    last_downloaded_at: datetime | None
+    selected: bool
 
 
 class SteamAppsOut(BaseModel):
+    # When the library was last scanned; None before the first scan
+    scanned_at: datetime | None
+    scanning: bool
     apps: list[SteamAppOut]
-    total_bytes: int
-    checked_at: datetime | None
+    selected_ids: list[int]
+    selected_bytes: int
+
+
+class SteamSelectionIn(BaseModel):
+    app_ids: list[Annotated[int, Field(ge=1)]]
+
+
+class SteamSelectionOut(BaseModel):
+    app_ids: list[int]
+
+
+class SteamRunIn(BaseModel):
+    # Only these games; every chosen game when empty
+    app_ids: list[Annotated[int, Field(ge=1)]] = []
+
+
+class SteamRunAppOut(BaseModel):
+    name: str
+    bytes: int | None
+    result: str
+    error: str | None
+    duration_seconds: int | None
+
+
+class SteamRunOut(BaseModel):
+    file: str
+    mode: Literal["download", "scan"]
+    started_at: datetime
+    finished_at: datetime | None
+    duration_seconds: int | None
+    result: Literal["running", "ok", "failed", "cancelled"]
+    error: str | None
+    apps: list[SteamRunAppOut]
+
+
+class SteamHistoryOut(BaseModel):
+    # Newest first
+    runs: list[SteamRunOut]
 
 
 class SteamCacheWindowOut(BaseModel):
-    # Requests served from the cache, and from the internet
+    # What the PCs got from the cache, and from the internet
     hits: int
     misses: int
     hit_bytes: int
     miss_bytes: int
+    # What the prefill downloaded through the cache
+    prefill_bytes: int = 0
 
 
 class SteamCacheStatsOut(BaseModel):

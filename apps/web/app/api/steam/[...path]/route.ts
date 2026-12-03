@@ -13,3 +13,4 @@ async function handle(request: NextRequest, ctx: RouteContext<"/api/steam/[...pa
 
 export const GET = handle;
 export const POST = handle;
+export const PUT = handle;

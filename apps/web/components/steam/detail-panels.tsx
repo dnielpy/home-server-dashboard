@@ -1,75 +1,20 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 import { ChartIcon } from "@/components/icons/chart-icon";
 import { FileIcon } from "@/components/icons/file-icon";
-import { GamepadIcon } from "@/components/icons/gamepad-icon";
-import { RefreshIcon } from "@/components/icons/refresh-icon";
 import { Callout, Spinner } from "@/components/management/parts";
 import { usePolled } from "@/components/steam/steam-client";
 import { Meter } from "@/components/ui/meter";
 import { Panel, PanelEmpty } from "@/components/ui/panel";
-import type { SteamApps, SteamCacheStats, SteamCacheWindow, SteamPrefillLog } from "@/lib/api";
-import { formatBytes, formatSince } from "@/lib/format";
+import type { SteamCacheStats, SteamCacheWindow, SteamPrefillLog } from "@/lib/api";
+import { formatBytes } from "@/lib/format";
 
-// Asking Steam for the games' sizes is slow; the agent keeps the answer 10 minutes
-const APPS_POLL_MS = 10 * 60_000;
 const STATS_POLL_MS = 60_000;
 const LOG_POLL_MS = 30_000;
 const LOG_RUNNING_POLL_MS = 3_000;
 const LOG_LINES = 300;
-
-/** The games Download now keeps up to date, with their download size. */
-export function AppsPanel() {
-  const [fresh, setFresh] = useState(0);
-  const { data, error, status } = usePolled<SteamApps>(fresh ? "apps?fresh=true" : "apps", APPS_POLL_MS, fresh);
-  const loading = !data && !error;
-
-  return (
-    <Panel
-      id="steam-apps"
-      title="Chosen games"
-      subtitle={data ? `${data.apps.length} games · ${formatBytes(data.total_bytes)} to download` : "Asking Steam…"}
-      Icon={GamepadIcon}
-      accent="emerald"
-      actions={
-        <button
-          type="button"
-          onClick={() => setFresh((value) => value + 1)}
-          disabled={loading}
-          aria-label="Ask Steam again"
-          className="glass inline-flex h-8 w-8 items-center justify-center rounded-xl text-muted transition hover:text-foreground disabled:opacity-40"
-        >
-          <RefreshIcon className="h-4 w-4" />
-        </button>
-      }
-    >
-      {loading && (
-        <p className="flex items-center gap-2 text-sm text-muted">
-          <Spinner className="h-3.5 w-3.5 text-emerald-500" /> Asking Steam for the sizes, this takes a minute…
-        </p>
-      )}
-      {error && (status === 409 ? <PanelEmpty height={120}>{error}</PanelEmpty> : <Callout tone="red">{error}</Callout>)}
-      {data && data.apps.length === 0 && (
-        <PanelEmpty height={120}>No games chosen yet. Choose them with select-apps on the server.</PanelEmpty>
-      )}
-      {data && data.apps.length > 0 && (
-        <ul className="flex flex-col divide-y divide-surface-border">
-          {[...data.apps]
-            .sort((a, b) => b.bytes - a.bytes)
-            .map((app) => (
-              <li key={app.name} className="flex items-center justify-between gap-3 py-2 text-sm">
-                <span className="min-w-0 truncate text-foreground">{app.name}</span>
-                <span className="shrink-0 text-muted tabular-nums">{formatBytes(app.bytes)}</span>
-              </li>
-            ))}
-        </ul>
-      )}
-      {data?.checked_at && <p className="mt-3 text-xs text-muted">Checked {formatSince(data.checked_at)}</p>}
-    </Panel>
-  );
-}
 
 function HitWindow({ label, window }: { label: string; window: SteamCacheWindow }) {
   const total = window.hit_bytes + window.miss_bytes;
@@ -86,6 +31,9 @@ function HitWindow({ label, window }: { label: string; window: SteamCacheWindow 
       <p className="text-xs text-muted tabular-nums">
         {formatBytes(window.hit_bytes)} from the cache · {formatBytes(window.miss_bytes)} from the internet
       </p>
+      {window.prefill_bytes > 0 && (
+        <p className="text-xs text-muted tabular-nums">{formatBytes(window.prefill_bytes)} downloaded by the prefill</p>
+      )}
     </div>
   );
 }
@@ -94,7 +42,7 @@ function HitWindow({ label, window }: { label: string; window: SteamCacheWindow 
 export function HitsPanel() {
   const { data, error } = usePolled<SteamCacheStats>("cache/stats", STATS_POLL_MS);
   return (
-    <Panel id="steam-hits" title="Cache hits" subtitle="Share of Steam downloads served from the server" Icon={ChartIcon} accent="amber">
+    <Panel id="steam-hits" title="Cache hits" subtitle="Share of what the PCs downloaded that came from the server" Icon={ChartIcon} accent="amber">
       {error && !data && <Callout tone="red">{error}</Callout>}
       {!data && !error && (
         <p className="flex items-center gap-2 text-sm text-muted">

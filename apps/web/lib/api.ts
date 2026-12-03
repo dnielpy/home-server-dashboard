@@ -413,11 +413,34 @@ export type FileTransfer = {
 };
 
 export type SteamPrefillLast = {
+  /** download: the chosen games, or `app_ids` only; scan: the library, without downloading. */
+  mode: "download" | "scan";
+  app_ids: number[];
   started_at: string;
   /** Null while it runs. */
   finished_at: string | null;
   exit_code: number | null;
+  cancelled: boolean;
   log_file: string | null;
+};
+
+export type SteamProgress = {
+  mode: "download" | "scan";
+  phase: "starting" | "preparing" | "downloading" | "scanning";
+  current: {
+    name: string;
+    app_id: number | null;
+    started_at: string | null;
+    /** Null until the prefill has worked out the game's size. */
+    total_bytes: number | null;
+    downloaded_bytes: number;
+    percent: number | null;
+    chunks: number | null;
+  } | null;
+  done: { name: string; bytes: number | null; result: string }[];
+  /** The chosen games it has not got to yet, in order. */
+  queue: string[];
+  speed: { now_bytes_per_second: number; average_bytes_per_second: number; eta_seconds: number | null } | null;
 };
 
 export type SteamStatus = {
@@ -435,6 +458,8 @@ export type SteamStatus = {
     last: SteamPrefillLast | null;
     logged_in: boolean;
     has_selection: boolean;
+    /** While it runs. */
+    progress: SteamProgress | null;
   };
   service: ServiceStatus;
 };
@@ -445,19 +470,46 @@ export type SteamPrefillLog = {
   total_lines: number;
 };
 
+export type SteamAppState = "up_to_date" | "needs_download" | "unavailable" | "downloaded" | "unknown";
+
+export type SteamApp = {
+  app_id: number | null;
+  name: string;
+  /** The prefill's download size, smaller than installed: Steam compresses the files. */
+  bytes: number | null;
+  state: SteamAppState;
+  last_downloaded_at: string | null;
+  selected: boolean;
+};
+
 export type SteamApps = {
-  /** Download sizes, smaller than installed: Steam compresses the files. */
-  apps: { name: string; bytes: number }[];
-  total_bytes: number;
-  checked_at: string | null;
+  /** Null before the first scan of the library. */
+  scanned_at: string | null;
+  scanning: boolean;
+  apps: SteamApp[];
+  selected_ids: number[];
+  selected_bytes: number;
+};
+
+export type SteamRun = {
+  file: string;
+  mode: "download" | "scan";
+  started_at: string;
+  finished_at: string | null;
+  duration_seconds: number | null;
+  result: "running" | "ok" | "failed" | "cancelled";
+  error: string | null;
+  apps: { name: string; bytes: number | null; result: string; error: string | null; duration_seconds: number | null }[];
 };
 
 export type SteamCacheWindow = {
-  /** Requests served from the cache, and from the internet. */
+  /** What the PCs got from the cache, and from the internet. */
   hits: number;
   misses: number;
   hit_bytes: number;
   miss_bytes: number;
+  /** What the prefill downloaded through the cache. */
+  prefill_bytes: number;
 };
 
 export type SteamCacheStats = {

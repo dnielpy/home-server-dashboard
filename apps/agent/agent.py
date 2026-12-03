@@ -862,9 +862,27 @@ def _steam_status(query):
     return on_steam(lambda s: s.status())
 
 
+def app_ids(query) -> list[int]:
+    ids = [value for value in query.get("app_id", []) if value]
+    if not all(value.isdigit() for value in ids):
+        raise HttpError(400, "app_id has to be a number")
+    return [int(value) for value in ids]
+
+
 @route("POST", "/steam/prefill/run")
 def _steam_prefill_run(query):
-    return on_steam(lambda s: s.start_prefill())
+    # Every chosen game, or only the ?app_id= ones
+    return on_steam(lambda s: s.start("download", app_ids(query)))
+
+
+@route("POST", "/steam/prefill/cancel")
+def _steam_prefill_cancel(query):
+    return on_steam(lambda s: s.cancel())
+
+
+@route("POST", "/steam/scan")
+def _steam_scan(query):
+    return on_steam(lambda s: s.start("scan"))
 
 
 @route("GET", "/steam/prefill/log")
@@ -873,9 +891,20 @@ def _steam_prefill_log(query):
     return on_steam(lambda s: s.prefill_log(int(lines) if lines.isdigit() else 200))
 
 
+@route("GET", "/steam/history")
+def _steam_history(query):
+    return on_steam(lambda s: s.history())
+
+
 @route("GET", "/steam/apps")
 def _steam_apps(query):
-    return on_steam(lambda s: s.apps(fresh=param(query, "fresh") == "true"))
+    return on_steam(lambda s: s.library())
+
+
+@route("POST", "/steam/selection")
+def _steam_selection(query):
+    # The chosen games are exactly the ?app_id= ones; none clears them
+    return on_steam(lambda s: s.set_selection(app_ids(query)))
 
 
 @route("GET", "/steam/cache/stats")
