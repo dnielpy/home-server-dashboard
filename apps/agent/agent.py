@@ -837,7 +837,8 @@ def _logs(query, name):
 
 # --- Steam cache ----------------------------------------------------------------------------------------------------
 
-STEAM_TICK_SECONDS = 30
+# The download watchdog checks every 10 seconds; the auto-update goes by its own interval
+STEAM_TICK_SECONDS = 10
 
 # Made on first use, so the tests can point ROOT somewhere else; it keeps the cache size and the games between calls
 _STEAM: steam.Steam | None = None
@@ -924,18 +925,25 @@ def _steam_set_auto_update(query):
     )
 
 
+@route("POST", "/steam/prefill/resume")
+def _steam_resume(query):
+    # A stopped download waiting for internet or a retry: now
+    return on_steam(lambda s: s.resume_now())
+
+
 @route("POST", "/steam/auto-update/check")
 def _steam_check_now(query):
     return on_steam(lambda s: s.request_check())
 
 
 def steam_auto_update() -> None:
-    """The Steam cache's auto-update, a step every half minute (steam.Steam.auto_tick)."""
+    """The Steam cache's download watchdog and auto-update, a step every 10 seconds (steam.Steam.watch_tick, auto_tick)."""
     while True:
-        try:
-            steam_project().auto_tick()
-        except Exception as err:  # noqa: BLE001 - a bad step must not end the loop
-            sys.stderr.write(f"steam auto-update: {type(err).__name__}: {err}\n")
+        for name in ("watch_tick", "auto_tick"):
+            try:
+                getattr(steam_project(), name)()
+            except Exception as err:  # noqa: BLE001 - a bad step must not end the loop
+                sys.stderr.write(f"steam {name}: {type(err).__name__}: {err}\n")
         time.sleep(STEAM_TICK_SECONDS)
 
 

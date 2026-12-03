@@ -56,11 +56,21 @@ async def run_prefill(upstreams: UpstreamsDep, body: SteamRunIn | None = None) -
 @router.post(
     "/prefill/cancel",
     status_code=status.HTTP_202_ACCEPTED,
-    responses={409: {"description": "Nothing is running"}},
-    description="Stops the running download or scan.",
+    responses={409: {"description": "Nothing is running nor waiting to resume"}},
+    description="Stops the running download or scan, or a stopped download's wait to resume: it is not resumed.",
 )
 async def cancel_prefill(upstreams: UpstreamsDep) -> None:
     await steam.cancel_prefill(upstreams.agent)
+
+
+@router.post(
+    "/prefill/resume",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={409: {"description": "Nothing is waiting to resume, or something runs"}},
+    description="Resumes now a stopped download that waits for internet or a retry.",
+)
+async def resume_prefill(upstreams: UpstreamsDep) -> None:
+    await steam.resume_prefill(upstreams.agent)
 
 
 @router.post(

@@ -21,7 +21,10 @@ export function SteamPage() {
   const refresh = () => setKick((value) => value + 1);
   const { data: status, error } = usePolled<SteamStatus>(
     "status",
-    (data) => (data?.prefill.running || data?.auto_update.checking ? RUNNING_POLL_MS : IDLE_POLL_MS),
+    (data) =>
+      data?.prefill.running || data?.auto_update.checking || (data?.prefill.watch && data.prefill.watch.state !== "idle")
+        ? RUNNING_POLL_MS
+        : IDLE_POLL_MS,
     kick,
   );
   const running = Boolean(status?.prefill.running);

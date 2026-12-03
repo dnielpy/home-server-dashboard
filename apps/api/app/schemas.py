@@ -445,6 +445,26 @@ class SteamProgressOut(BaseModel):
     speed: SteamSpeedOut | None
 
 
+class SteamInternetOut(BaseModel):
+    # Home Net's latest check; None when it does not answer or has not checked lately
+    online: bool | None
+    checked_at: datetime | None = None
+    # Where the chain is cut: router, nano, provider or internet
+    break_at: str | None = None
+
+
+class SteamWatchOut(BaseModel):
+    # waiting_for_internet, retrying (after a failure with internet), error (gave up), idle
+    state: Literal["idle", "waiting_for_internet", "retrying", "error"]
+    reason: str | None = None
+    attempt: int = 0
+    retry_at: datetime | None = None
+    since: datetime | None = None
+    # The games it resumes
+    games: list[str] = []
+    internet: SteamInternetOut
+
+
 class SteamPrefillOut(BaseModel):
     running: bool
     # The last run, from prefill-status.json; None before the first
@@ -453,6 +473,8 @@ class SteamPrefillOut(BaseModel):
     has_selection: bool
     # While it runs
     progress: SteamProgressOut | None = None
+    # A stopped download waiting to resume
+    watch: SteamWatchOut | None = None
 
 
 class SteamLastCheckOut(BaseModel):

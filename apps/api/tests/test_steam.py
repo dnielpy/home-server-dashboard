@@ -210,3 +210,29 @@ def test_check_now(client, upstreams) -> None:
 
     assert client.post("/steam/auto-update/check").status_code == 202
     assert calls[0].url.path == "/steam/auto-update/check"
+
+
+def test_status_with_a_download_waiting_for_internet(client, upstreams) -> None:
+    watch = {
+        "state": "waiting_for_internet",
+        "reason": "The connection dropped",
+        "attempt": 0,
+        "retry_at": None,
+        "since": "2026-12-03T22:00:00Z",
+        "games": ["Team Fortress 2"],
+        "internet": {"online": False, "checked_at": "2026-12-03T22:00:30Z", "break_at": "internet"},
+    }
+    prefill = {**STATUS["prefill"], "running": False, "progress": None, "watch": watch}
+    upstreams(agent={"/steam/status": {**STATUS, "prefill": prefill}})
+
+    body = client.get("/steam/status").json()
+
+    assert body["prefill"]["watch"]["state"] == "waiting_for_internet"
+    assert body["prefill"]["watch"]["internet"]["break_at"] == "internet"
+
+
+def test_resume(client, upstreams) -> None:
+    calls = upstreams(agent={"/steam/prefill/resume": {"status": "started"}})
+
+    assert client.post("/steam/prefill/resume").status_code == 202
+    assert calls[0].url.path == "/steam/prefill/resume"

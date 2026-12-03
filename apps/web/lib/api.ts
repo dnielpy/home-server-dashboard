@@ -463,6 +463,18 @@ export type SteamAutoUpdate = {
   paused: string | null;
 };
 
+export type SteamWatch = {
+  state: "idle" | "waiting_for_internet" | "retrying" | "error";
+  reason: string | null;
+  attempt: number;
+  retry_at: string | null;
+  since: string | null;
+  /** The games it resumes. */
+  games: string[];
+  /** Home Net's latest check; online is null when it does not answer. */
+  internet: { online: boolean | null; checked_at: string | null; break_at: string | null };
+};
+
 export type SteamStatus = {
   cache_root: string;
   /** Null until the first measure ends; measured at most every 5 minutes. */
@@ -480,6 +492,8 @@ export type SteamStatus = {
     has_selection: boolean;
     /** While it runs. */
     progress: SteamProgress | null;
+    /** A stopped download waiting to resume. */
+    watch: SteamWatch | null;
   };
   service: ServiceStatus;
   auto_update: SteamAutoUpdate;

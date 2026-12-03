@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Badge } from "@/components/dashboard/card";
 import { DownloadIcon } from "@/components/icons/download-icon";
@@ -8,7 +8,7 @@ import { Callout, Spinner } from "@/components/management/parts";
 import { headerImage } from "@/components/steam/library-panel";
 import { callSteam, errorMessage } from "@/components/steam/steam-client";
 import { Meter } from "@/components/ui/meter";
-import type { SteamApp, SteamProgress, SteamStatus } from "@/lib/api";
+import type { SteamApp, SteamProgress, SteamStatus, SteamWatch } from "@/lib/api";
 import { Panel } from "@/components/ui/panel";
 import { formatBytes, formatDuration, formatSince } from "@/lib/format";
 
@@ -124,6 +124,56 @@ function Running({ progress, ids }: { progress: SteamProgress; ids: Map<string, 
   );
 }
 
+/** Seconds until a moment, counting down every second. */
+function useCountdown(at: string | null): number | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!at) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [at]);
+  return at ? Math.max(0, Math.round((new Date(at).getTime() - now) / 1000)) : null;
+}
+
+const BREAKS: Record<string, string> = {
+  router: "the router",
+  nano: "the Nano",
+  provider: "the provider",
+  internet: "the internet",
+};
+
+/** A stopped download that resumes on its own: waiting for internet, or for its next try. */
+function Waiting({ watch }: { watch: SteamWatch }) {
+  const seconds = useCountdown(watch.state === "retrying" ? watch.retry_at : null);
+  const games = watch.games.join(", ");
+  if (watch.state === "error") {
+    return (
+      <Callout tone="red">
+        {watch.reason ?? "The download stopped"}. {games ? `${games} did not finish.` : ""} Resume it when you want.
+      </Callout>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/5 px-4 py-3">
+      <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <span aria-hidden className="pulse-dot h-1.5 w-1.5 text-amber-500" />
+        {watch.state === "waiting_for_internet"
+          ? "Waiting for internet — will resume automatically"
+          : `Retrying in ${seconds !== null ? formatDuration(seconds) : "a moment"} (attempt ${watch.attempt + 1})`}
+      </p>
+      <p className="text-xs text-muted">
+        {watch.reason ?? "The download stopped"}
+        {games ? ` · ${games}` : ""}
+        {watch.state === "waiting_for_internet" && watch.internet.online === false && watch.internet.break_at
+          ? ` · no connection at ${BREAKS[watch.internet.break_at] ?? watch.internet.break_at}`
+          : ""}
+        {watch.since ? ` · since ${formatSince(watch.since)}` : ""}
+      </p>
+      <p className="text-xs text-muted">What was downloaded stays in the cache: it resumes where it stopped.</p>
+    </div>
+  );
+}
+
 function lastRun(status: SteamStatus) {
   const last = status.prefill.last;
   if (!last) return <p className="text-sm text-muted">Nothing has been downloaded yet.</p>;
@@ -158,7 +208,8 @@ export function DownloadsPanel({
   const ids = new Map(apps.flatMap((app) => (app.app_id !== null ? [[app.name, app.app_id] as const] : [])));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { running, logged_in: loggedIn, has_selection: hasSelection, progress } = status.prefill;
+  const { running, logged_in: loggedIn, has_selection: hasSelection, progress, watch } = status.prefill;
+  const waiting = !running && watch !== null && watch.state !== "idle";
 
   async function act(path: string) {
     setBusy(true);
@@ -181,7 +232,27 @@ export function DownloadsPanel({
       Icon={DownloadIcon}
       accent="violet"
       actions={
-        running ? (
+        waiting ? (
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => act("prefill/resume")}
+              disabled={busy}
+              className="inline-flex items-center gap-2 rounded-xl bg-linear-to-b from-emerald-400 to-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-[0_8px_24px_-8px_rgb(16_185_129/0.8)] transition hover:brightness-110 disabled:opacity-40"
+            >
+              {busy ? <Spinner className="h-3.5 w-3.5" /> : <DownloadIcon className="h-4 w-4" />}
+              Resume now
+            </button>
+            <button
+              type="button"
+              onClick={() => act("prefill/cancel")}
+              disabled={busy}
+              className="inline-flex items-center gap-2 rounded-xl bg-red-500/10 px-4 py-2 text-sm font-semibold text-red-600 ring-1 ring-red-500/30 ring-inset transition hover:bg-red-500/15 disabled:opacity-40 dark:text-red-400"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : running ? (
           <button
             type="button"
             onClick={() => act("prefill/cancel")}
@@ -206,7 +277,8 @@ export function DownloadsPanel({
     >
       <div className="flex flex-col gap-4">
         {error && <Callout tone="red">{error}</Callout>}
-        {running && progress ? <Running progress={progress} ids={ids} /> : running ? <p className="text-sm text-muted">Starting…</p> : lastRun(status)}
+        {waiting && watch ? <Waiting watch={watch} /> : null}
+        {running && progress ? <Running progress={progress} ids={ids} /> : waiting ? null : running ? <p className="text-sm text-muted">Starting…</p> : lastRun(status)}
       </div>
     </Panel>
   );

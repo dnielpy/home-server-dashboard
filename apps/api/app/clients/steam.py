@@ -41,6 +41,10 @@ async def cancel_prefill(upstream: Upstream) -> None:
     await _call(upstream, "POST", "/steam/prefill/cancel")
 
 
+async def resume_prefill(upstream: Upstream) -> None:
+    await _call(upstream, "POST", "/steam/prefill/resume")
+
+
 async def scan(upstream: Upstream) -> None:
     await _call(upstream, "POST", "/steam/scan")
 

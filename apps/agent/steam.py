@@ -28,6 +28,8 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -53,6 +55,19 @@ AUTO_FILE = "auto-update.json"
 DEFAULT_INTERVAL_MINUTES = 60
 MIN_INTERVAL_MINUTES = 15
 MAX_INTERVAL_MINUTES = 24 * 60
+# Downloads that stop (the connection dropped, a failure) resume on their own: when internet is back, or after a wait
+# when it was there. Home Net's latest check (every 30 seconds: router, Nano, provider, 1.1.1.1) says whether there is
+# internet. The watchdog's state lives in CACHE_ROOT, so it survives a restart of the agent.
+WATCH_FILE = "download-watch.json"
+INTERNET_URL = os.environ.get("STEAM_INTERNET_URL", "http://localhost:3003/connection/latest")
+INTERNET_CACHE_SECONDS = 10
+# Home Net checks every 30 seconds: an older answer means it is not checking, and says nothing
+INTERNET_STALE_SECONDS = 120
+# A download with no bytes this long is stuck: with no internet it is stopped to wait; with internet, after a while longer
+STALL_SECONDS = 150
+STALL_ONLINE_SECONDS = 10 * 60
+RETRY_DELAYS = [60, 120, 300, 600, 900]
+
 # What a scan's log says when the saved Steam login no longer works
 LOGIN_ERRORS = re.compile(
     r"SteamLoginException|InvalidPassword|AccessDenied|Expired|Please enter your Steam|Steam account is required|"
@@ -403,6 +418,7 @@ class Steam:
         # The auto-update check going on: when it started its scan; and a check asked for from the page
         self._check: dict[str, Any] | None = None
         self._check_requested = False
+        self._internet: tuple[float, dict[str, Any]] | None = None
 
     # --- Settings ---------------------------------------------------------------------------------------------------
 
@@ -488,6 +504,7 @@ class Steam:
                 "logged_in": (config / "account.config").is_file(),
                 "has_selection": bool(self.selection(root)),
                 "progress": self.progress(root, last) if running and last and last.get("finished_at") is None else None,
+                "watch": self.watch_state(root),
             },
             "service": self.containers(str(self.path)),
             "auto_update": self.auto_state(root),
@@ -522,7 +539,7 @@ class Steam:
 
     # --- Runs -------------------------------------------------------------------------------------------------------
 
-    def start(self, mode: str = "download", app_ids: list[int] | None = None) -> dict[str, Any]:
+    def start(self, mode: str = "download", app_ids: list[int] | None = None, resume: bool = False) -> dict[str, Any]:
         root = self.cache_root()
         if not (root / "prefill-config" / "account.config").is_file():
             raise SteamError(409, "Steam is not logged in yet: run select-apps on the server first (README)")
@@ -538,12 +555,36 @@ class Steam:
         if result.returncode != 0:
             (root / "prefill-request.json").unlink(missing_ok=True)
             raise SteamError(502, (result.stderr.strip().splitlines() or ["systemctl start failed"])[0])
+        if mode == "download":
+            # The watchdog follows it from here; a resume keeps its attempts and what each game had reached
+            watch = self.watch(root) if resume else {}
+            self.save_watch(
+                root,
+                {
+                    "state": "running",
+                    "app_ids": request.get("app_ids"),
+                    "attempt": watch.get("attempt", 0),
+                    "reached": watch.get("reached", {}),
+                    "handled": watch.get("handled"),
+                    "stopped_by_watchdog": None,
+                    "reason": None,
+                    "retry_at": None,
+                    "since": iso(datetime.now(UTC)),
+                },
+            )
         return {"status": "started"}
 
     def cancel(self) -> dict[str, Any]:
-        self.cache_root()
+        root = self.cache_root()
+        watch = self.watch(root)
         if not self.running():
+            if watch.get("state") in ("waiting_for_internet", "retrying", "error"):
+                # Cancel while it waits to resume: it does not resume
+                self.save_watch(root, {"state": "idle", "handled": watch.get("handled"), "reason": "Cancelled"})
+                return {"status": "cancelled"}
             raise SteamError(409, "The prefill is not running")
+        # Stopped by hand: it is not resumed
+        self.save_watch(root, {**watch, "state": "cancelled", "stopped_by_watchdog": None})
         result = self.run(["systemctl", "--user", "stop", "--no-block", SERVICE], timeout=15)
         if result.returncode != 0:
             raise SteamError(502, (result.stderr.strip().splitlines() or ["systemctl stop failed"])[0])
@@ -682,7 +723,9 @@ class Steam:
         if mode == "scan" or not current or not current["started_at"]:
             return body
         since = current["started_at"].timestamp()
-        downloaded = access.prefill_bytes(since)
+        # A resumed game starts again from its first chunk, which the cache serves at once: it shows at least what the
+        # earlier attempts had reached, so it does not go back to 0
+        downloaded = max(access.prefill_bytes(since), int(self.watch(root).get("reached", {}).get(current["name"], 0)))
         total = current["bytes"]
         elapsed = max(1.0, now - since)
         now_bps = access.prefill_bytes(now - SPEED_WINDOW_SECONDS - 1, now - 1) / SPEED_WINDOW_SECONDS
@@ -801,6 +844,222 @@ class Steam:
             "selected_ids": sorted(selected),
             "selected_bytes": sum(entry["bytes"] or 0 for entry in apps if entry["selected"]),
         }
+
+    # --- Watchdog: resuming stopped downloads -----------------------------------------------------------------------
+
+    def watch(self, root: Path) -> dict[str, Any]:
+        try:
+            return json.loads((root / WATCH_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def save_watch(self, root: Path, watch: dict[str, Any]) -> None:
+        tmp = root / f"{WATCH_FILE}.tmp"
+        tmp.write_text(json.dumps(watch))
+        os.replace(tmp, root / WATCH_FILE)
+
+    def internet(self, now: float | None = None) -> dict[str, Any]:
+        """Whether there is internet, from Home Net's latest check: online true or false, or None when Home Net does not
+        answer or has not checked lately (then nothing waits for it: retries go on with their delays)."""
+        now = time.time() if now is None else now
+        if self._internet and now - self._internet[0] < INTERNET_CACHE_SECONDS:
+            return self._internet[1]
+        answer: dict[str, Any] = {"online": None, "checked_at": None, "break_at": None}
+        try:
+            with urllib.request.urlopen(INTERNET_URL, timeout=5) as response:
+                body = json.loads(response.read())
+            checked = body.get("checked_at") if body else None
+            if checked:
+                at = datetime.fromisoformat(checked)
+                answer["checked_at"] = iso(at)
+                if now - at.timestamp() <= INTERNET_STALE_SECONDS:
+                    answer["online"] = bool(body.get("online"))
+                    answer["break_at"] = body.get("break_at")
+        except (OSError, ValueError, urllib.error.URLError):
+            pass
+        self._internet = (now, answer)
+        return answer
+
+    def watch_state(self, root: Path) -> dict[str, Any]:
+        watch = self.watch(root)
+        state = watch.get("state") or "idle"
+        infos = self.app_infos(root)
+        ids = watch.get("app_ids") or []
+        return {
+            "state": state if state in ("waiting_for_internet", "retrying", "error") else "idle",
+            "reason": watch.get("reason"),
+            "attempt": watch.get("attempt", 0),
+            "retry_at": watch.get("retry_at"),
+            "since": watch.get("since"),
+            "games": [infos.get(app_id, {}).get("name") or f"App {app_id}" for app_id in ids],
+            "internet": self.internet(),
+        }
+
+    def resume_now(self) -> dict[str, Any]:
+        root = self.cache_root()
+        watch = self.watch(root)
+        if watch.get("state") not in ("waiting_for_internet", "retrying", "error"):
+            raise SteamError(409, "Nothing is waiting to resume")
+        self.start("download", watch.get("app_ids") or [], resume=True)
+        return {"status": "started"}
+
+    def _stop(self, root: Path, watch: dict[str, Any], why: str) -> None:
+        """Stops a stuck download; the watchdog resumes it later (prefill.sh logs it as cancelled)."""
+        self.save_watch(root, {**watch, "stopped_by_watchdog": why})
+        self.run(["systemctl", "--user", "stop", "--no-block", SERVICE], timeout=15)
+
+    def _remaining(self, root: Path, last: dict[str, Any], run: dict[str, Any] | None) -> list[int]:
+        """The games of a stopped download that did not finish."""
+        wanted = list(last.get("app_ids") or []) or self.selection(root)
+        if not run:
+            return wanted
+        ids_by_name = {info["name"]: app_id for app_id, info in self.app_infos(root).items()}
+        finished = {ids_by_name.get(app["name"]) for app in run["apps"] if app["result"] in ("downloaded", "no_depots")}
+        return [app_id for app_id in wanted if app_id not in finished]
+
+    def _reached(self, root: Path, run: dict[str, Any] | None, until: float, carried: dict[str, int]) -> dict[str, int]:
+        """What the game it was on had downloaded when it stopped, to show from there when it resumes."""
+        reached = dict(carried)
+        current = next((app for app in reversed(run["apps"]) if app["result"] == "running"), None) if run else None
+        if current and current["started_at"]:
+            got = self.access(root).prefill_bytes(current["started_at"].timestamp(), until + 1)
+            reached[current["name"]] = max(reached.get(current["name"], 0), got)
+        return reached
+
+    def watch_tick(self, now: float | None = None) -> str | None:
+        """One step of the watchdog, every 10 seconds: stops a download stuck without internet, and resumes a download
+        that stopped (lost connection, a failure) when internet is back or after a growing wait. Cancel stops it all."""
+        now = time.time() if now is None else now
+        try:
+            root = self.cache_root()
+        except SteamError:
+            return None
+        watch = self.watch(root)
+        state = watch.get("state")
+        last = self.last_status(root) or {}
+        running = self.running()
+
+        if running:
+            if last.get("mode") != "download" or last.get("finished_at") is not None or state != "running":
+                return None
+            if watch.get("stopped_by_watchdog"):
+                return "stopping"
+            # Stuck: nothing came in for a while once the game started downloading
+            log = root / "prefill-logs" / Path(str(last.get("log_file", ""))).name
+            run = self.parsed(log) if log.is_file() else None
+            current = next((app for app in reversed(run["apps"]) if app["result"] == "running"), None) if run else None
+            if not current or not current["started_at"] or now - current["started_at"].timestamp() < STALL_SECONDS:
+                return None
+            access = self.access(root)
+            access.update(now)
+            quiet_since = max(
+                (second for second in access.prefill_seconds if second >= current["started_at"].timestamp()),
+                default=current["started_at"].timestamp(),
+            )
+            quiet = now - quiet_since
+            if quiet < STALL_SECONDS:
+                return None
+            internet = self.internet(now)
+            if internet["online"] is False:
+                self._stop(root, watch, "offline")
+                return "stopping_offline"
+            if quiet >= STALL_ONLINE_SECONDS:
+                self._stop(root, watch, "stalled")
+                return "stopping_stalled"
+            return None
+
+        # Not running: a download that ended and was not looked at yet
+        log_name = Path(str(last.get("log_file", ""))).name
+        if last.get("mode") == "download" and last.get("finished_at") and log_name and watch.get("handled") != log_name:
+            log = root / "prefill-logs" / log_name
+            run = self.parsed(log) if log.is_file() else None
+            stopped_by = watch.get("stopped_by_watchdog")
+            base = {"handled": log_name, "since": iso(datetime.now(UTC)), "stopped_by_watchdog": None}
+            if state == "cancelled" or (last.get("cancelled") and not stopped_by):
+                self.save_watch(root, {**base, "state": "idle", "reason": "Cancelled"})
+                return "cancelled"
+            failed = run and any(app["result"] == "failed" for app in run["apps"])
+            if last.get("exit_code") == 0 and not failed and not stopped_by:
+                self.save_watch(root, {**base, "state": "idle", "reason": None})
+                return "done"
+            offline = self.internet(now)["online"] is False
+            text = ""
+            try:
+                text = log.read_text(errors="replace")
+            except OSError:
+                pass
+            # Without internet the login fails too: that one waits for internet like the rest
+            if not offline and LOGIN_ERRORS.search(text):
+                self.save_watch(root, {**base, "state": "error", "reason": "The saved Steam login no longer works"})
+                return "error"
+            remaining = self._remaining(root, last, run)
+            if not remaining:
+                self.save_watch(root, {**base, "state": "idle", "reason": None})
+                return "done"
+            finished = datetime.fromisoformat(last["finished_at"]).timestamp()
+            watch = {
+                **base,
+                "app_ids": remaining,
+                "attempt": watch.get("attempt", 0),
+                "reached": self._reached(root, run, finished, watch.get("reached", {})),
+                "reason": "The connection dropped"
+                if stopped_by == "offline"
+                else (
+                    "The download got stuck"
+                    if stopped_by == "stalled"
+                    else f"The download failed ({last.get('exit_code')})"
+                ),
+            }
+            if offline:
+                self.save_watch(root, {**watch, "state": "waiting_for_internet", "retry_at": None})
+                return "waiting_for_internet"
+            if stopped_by == "offline":
+                return self._resume(root, watch, now, counts=False)  # Internet is back already
+            return self._schedule_retry(root, watch, now)
+
+        if state == "waiting_for_internet":
+            if self.internet(now)["online"] is False:
+                return "waiting_for_internet"
+            # A dropped connection is not a failed try: an unstable one may drop many times in a long download
+            return self._resume(root, watch, now, counts=False)
+        if state == "retrying":
+            retry_at = watch.get("retry_at")
+            if retry_at and now < datetime.fromisoformat(retry_at).timestamp():
+                return "retrying"
+            if self.internet(now)["online"] is False:
+                self.save_watch(root, {**watch, "state": "waiting_for_internet", "retry_at": None})
+                return "waiting_for_internet"
+            return self._resume(root, watch, now)
+        return None
+
+    def _schedule_retry(self, root: Path, watch: dict[str, Any], now: float) -> str:
+        attempt = watch.get("attempt", 0)
+        if attempt >= len(RETRY_DELAYS):
+            self.save_watch(
+                root,
+                {
+                    **watch,
+                    "state": "error",
+                    "retry_at": None,
+                    "reason": f"{watch.get('reason')}; gave up after {attempt} retries",
+                },
+            )
+            return "error"
+        retry_at = iso(datetime.fromtimestamp(now + RETRY_DELAYS[attempt], UTC))
+        self.save_watch(root, {**watch, "state": "retrying", "retry_at": retry_at})
+        return "retrying"
+
+    def _resume(self, root: Path, watch: dict[str, Any], now: float, counts: bool = True) -> str:
+        """Starts the stopped download again for the games it did not finish: what was downloaded is in the cache, so
+        the prefill gets it back from there in seconds and only downloads from the internet what was missing."""
+        self.save_watch(root, {**watch, "attempt": watch.get("attempt", 0) + (1 if counts else 0)})
+        try:
+            self.start("download", watch.get("app_ids") or [], resume=True)
+        except SteamError as err:
+            if err.status == 409 and self.running():
+                return "busy"  # Something else runs: it tries again on the next step
+            return self._schedule_retry(root, {**self.watch(root), "reason": err.detail}, now)
+        return "resumed"
 
     # --- Auto-update ------------------------------------------------------------------------------------------------
 
@@ -927,6 +1186,8 @@ class Steam:
             return result
 
         requested = self._check_requested
+        if self.watch(root).get("state") in ("waiting_for_internet", "retrying"):
+            return None  # A stopped download waits to resume: no scan meanwhile
         if settings["paused"] == "login" and not requested:
             # A new login (account.config changed) lifts the pause
             if login.exists() and login.stat().st_mtime != settings.get("login_mtime"):
@@ -937,11 +1198,7 @@ class Steam:
         last_at = (settings["last_check"] or {}).get("at")
         due = requested or (
             settings["enabled"]
-            and (
-                not last_at
-                or now - datetime.fromisoformat(last_at).timestamp()
-                >= settings["interval_minutes"] * 60
-            )
+            and (not last_at or now - datetime.fromisoformat(last_at).timestamp() >= settings["interval_minutes"] * 60)
         )
         if not due:
             return None

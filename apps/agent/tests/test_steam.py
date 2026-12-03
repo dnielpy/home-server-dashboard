@@ -583,3 +583,246 @@ def test_auto_update_reads_the_library_with_no_games_chosen(project) -> None:
     assert s.auto_tick() == "nothing_chosen"
     assert [app["name"] for app in s.library()["apps"]] == ["Dota 2"]
     assert not json.loads((root / "auto-update.json").read_text())["last_check"]["updates"]
+
+
+# --- Watchdog -------------------------------------------------------------------------------------------------------
+
+
+class Net:
+    """Home Net's answer, as the test says."""
+
+    def __init__(self, online: bool | None = True) -> None:
+        self.online = online
+
+    def __call__(self, now=None):
+        return {"online": self.online, "checked_at": None, "break_at": None}
+
+
+def watched(project: Path, run: Switchable, net: Net) -> steam.Steam:
+    s = make(project, run)
+    s.internet = net
+    return s
+
+
+def end_download(project: Path, log_text: str, exit_code: int, cancelled: bool = False, app_ids=None) -> None:
+    root = root_of(project)
+    started = datetime.now(UTC) - timedelta(minutes=5)
+    log = root / "prefill-logs" / f"{started:%Y-%m-%d_%H%M%S}_download.log"
+    log.write_text(log_text)
+    (root / "prefill-status.json").write_text(
+        json.dumps(
+            {
+                "mode": "download",
+                "app_ids": app_ids or [],
+                "started_at": started.isoformat(),
+                "finished_at": datetime.now(UTC).isoformat(),
+                "exit_code": exit_code,
+                "cancelled": cancelled,
+                "log_file": str(log),
+            }
+        )
+    )
+
+
+def chosen_games(project: Path) -> None:
+    logged_in(project, [570, 440])
+    for app_id, name in [(570, "Dota 2"), (440, "Team Fortress 2")]:
+        app_info(project, app_id, name)
+
+
+def clock(minutes_ago: int) -> str:
+    return (datetime.now(UTC) - timedelta(minutes=minutes_ago)).strftime("%I:%M:%S %p").lstrip("0")
+
+
+def test_a_dropped_download_waits_for_internet_and_resumes_the_rest(project) -> None:
+    root = root_of(project)
+    chosen_games(project)
+    run, net = Switchable(), Net(online=False)
+    s = watched(project, run, net)
+    s.start("download")
+    # Dota 2 finished; Team Fortress 2 failed when the connection dropped
+    end_download(
+        project,
+        f"[{clock(5)}] Starting Dota 2\n[{clock(4)}] Finished downloading 1.00 GiB in 1:00 - 1 Mbit/s\n"
+        f"[{clock(4)}] Starting Team Fortress 2\n[{clock(4)}] Downloading 16.11 GiB from 3 chunks\n"
+        f"[{clock(3)}] Unexpected download error : Connection reset  Skipping app...\n[{clock(3)}] Prefill complete!\n",
+        0,
+    )
+
+    assert s.watch_tick() == "waiting_for_internet"
+    state = s.watch_state(root)
+    assert state["state"] == "waiting_for_internet"
+    assert state["games"] == ["Team Fortress 2"]
+    assert s.watch_tick() == "waiting_for_internet"
+
+    net.online = True
+    assert s.watch_tick() == "resumed"
+    assert json.loads((root / "prefill-request.json").read_text()) == {"mode": "download", "app_ids": [440]}
+    # A dropped connection is not a failed try
+    assert s.watch(root)["attempt"] == 0
+
+
+def test_a_stuck_download_without_internet_is_stopped_and_resumed(project) -> None:
+    root = root_of(project)
+    chosen_games(project)
+    run, net = Switchable(), Net(online=False)
+    s = watched(project, run, net)
+    s.start("download", [440])
+    run.active = True
+    # Team Fortress 2 started 5 minutes ago; its last bytes came 4 minutes ago
+    started = datetime.now(UTC) - timedelta(minutes=5)
+    log = root / "prefill-logs" / f"{started:%Y-%m-%d_%H%M%S}_download.log"
+    log.write_text(f"[{clock(5)}] Starting Team Fortress 2\n[{clock(5)}] Downloading 1.00 GiB from 9 chunks\n")
+    (root / "prefill-status.json").write_text(
+        json.dumps(
+            {
+                "mode": "download",
+                "app_ids": [440],
+                "started_at": started.isoformat(),
+                "finished_at": None,
+                "log_file": str(log),
+            }
+        )
+    )
+    (root / "logs" / "access.log").write_text(access_line("172.25.0.1", datetime.now(UTC) - timedelta(minutes=4), 300))
+
+    assert s.watch_tick() == "stopping_offline"
+    assert run.calls[-1] == ["systemctl", "--user", "stop", "--no-block", "steam-prefill.service"]
+
+    # prefill.sh ends it as cancelled; it was the watchdog, so it waits to resume
+    run.active = False
+    status = json.loads((root / "prefill-status.json").read_text())
+    (root / "prefill-status.json").write_text(
+        json.dumps({**status, "finished_at": datetime.now(UTC).isoformat(), "exit_code": 143, "cancelled": True})
+    )
+    assert s.watch_tick() == "waiting_for_internet"
+    assert s.watch(root)["reached"]["Team Fortress 2"] == 300
+    net.online = True
+    assert s.watch_tick() == "resumed"
+
+    # The resumed game shows at least what it had reached, not 0
+    run.active = True
+    restarted = datetime.now(UTC)
+    log2 = root / "prefill-logs" / f"{restarted:%Y-%m-%d_%H%M%S}_download.log"
+    log2.write_text(f"[{clock(0)}] Starting Team Fortress 2\n[{clock(0)}] Downloading 1.00 GiB from 9 chunks\n")
+    (root / "prefill-status.json").write_text(
+        json.dumps(
+            {
+                "mode": "download",
+                "app_ids": [440],
+                "started_at": restarted.isoformat(),
+                "finished_at": None,
+                "log_file": str(log2),
+            }
+        )
+    )
+    progress = s.status()["prefill"]["progress"]
+    assert progress["current"]["downloaded_bytes"] == 300
+
+
+def test_a_download_cancelled_by_hand_is_not_resumed(project) -> None:
+    root = root_of(project)
+    chosen_games(project)
+    run, net = Switchable(), Net(online=False)
+    s = watched(project, run, net)
+    s.start("download")
+    run.active = True
+    s.cancel()
+    run.active = False
+    end_download(project, f"[{clock(5)}] Starting Dota 2\nCancelled\n", 143, cancelled=True)
+
+    assert s.watch_tick() == "cancelled"
+    net.online = True
+    assert s.watch_tick() is None
+    assert s.watch_state(root)["state"] == "idle"
+
+
+def test_failures_with_internet_retry_with_growing_waits_then_give_up(project) -> None:
+    root = root_of(project)
+    chosen_games(project)
+    run, net = Switchable(), Net(online=True)
+    s = watched(project, run, net)
+    s.start("download", [440])
+    failed = f"[{clock(5)}] Starting Team Fortress 2\n[{clock(4)}] Unexpected download error : 503  Skipping app...\n"
+
+    now = time.time()
+    for attempt, delay in enumerate(steam.RETRY_DELAYS):
+        end_download(project, failed, 0, app_ids=[440])
+        assert s.watch_tick(now) == "retrying"
+        watch = s.watch(root)
+        assert datetime.fromisoformat(watch["retry_at"]).timestamp() == pytest.approx(now + delay, abs=2)
+        assert s.watch_tick(now) == "retrying"  # Not yet
+        now += delay + 1
+        assert s.watch_tick(now) == "resumed"
+        assert s.watch(root)["attempt"] == attempt + 1
+        # Each run gets its own log
+        time.sleep(1.01)
+
+    end_download(project, failed, 0, app_ids=[440])
+    assert s.watch_tick(now) == "error"
+    assert "gave up" in s.watch_state(root)["reason"]
+
+
+def test_the_watchdog_survives_a_restart_of_the_agent(project) -> None:
+    root = root_of(project)
+    chosen_games(project)
+    run, net = Switchable(), Net(online=False)
+    s = watched(project, run, net)
+    s.start("download", [440])
+    end_download(project, f"[{clock(5)}] Starting Team Fortress 2\n", 1, app_ids=[440])
+    assert s.watch_tick() == "waiting_for_internet"
+
+    # A new agent reads the state from CACHE_ROOT
+    again = watched(project, Switchable(), Net(online=True))
+    assert again.watch_state(root)["state"] == "waiting_for_internet"
+    assert again.watch_tick() == "resumed"
+
+
+def test_resume_now_and_cancel_the_wait(project) -> None:
+    root = root_of(project)
+    chosen_games(project)
+    run, net = Switchable(), Net(online=False)
+    s = watched(project, run, net)
+    s.start("download", [440])
+    end_download(project, f"[{clock(5)}] Starting Team Fortress 2\n", 1, app_ids=[440])
+    s.watch_tick()
+
+    assert s.cancel() == {"status": "cancelled"}
+    assert s.watch_state(root)["state"] == "idle"
+    with pytest.raises(steam.SteamError):
+        s.resume_now()
+
+    s.start("download", [440])
+    end_download(project, f"[{clock(5)}] Starting Team Fortress 2\n", 1, app_ids=[440])
+    s.watch_tick()
+    assert s.resume_now() == {"status": "started"}
+
+
+def test_internet_reads_home_net(monkeypatch) -> None:
+    s = steam.Steam(Path("/nowhere"), FakeRun(), lambda path: {})
+    now = datetime.now(UTC)
+
+    class Answer:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    monkeypatch.setattr(
+        steam.urllib.request, "urlopen", lambda url, timeout: Answer({"checked_at": now.isoformat(), "online": False})
+    )
+    assert s.internet()["online"] is False
+    # An old check says nothing
+    s._internet = None
+    old = (now - timedelta(minutes=10)).isoformat()
+    monkeypatch.setattr(
+        steam.urllib.request, "urlopen", lambda url, timeout: Answer({"checked_at": old, "online": True})
+    )
+    assert s.internet()["online"] is None
