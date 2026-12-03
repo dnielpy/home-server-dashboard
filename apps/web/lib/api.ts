@@ -510,37 +510,6 @@ export type SteamApps = {
   apps: SteamApp[];
   selected_ids: number[];
   selected_bytes: number;
-  /** Every app of the account as of the last scan, to tell the store's owned ones. */
-  owned_ids: number[];
-};
-
-export type SteamStoreItem = {
-  app_id: number;
-  name: string;
-  image: string | null;
-  /** Null when free or without a price; cents. */
-  price: { currency: string; initial: number; final: number; discount_percent: number } | null;
-  platforms: Record<string, boolean>;
-  owned: boolean;
-  selected: boolean;
-};
-
-export type SteamStoreApp = {
-  app_id: number;
-  name: string;
-  type: string;
-  is_free: boolean;
-  header_image: string | null;
-  short_description: string;
-  price: string | null;
-  discount_percent: number;
-  platforms: Record<string, boolean>;
-  release_date: string | null;
-  genres: string[];
-  developers: string[];
-  owned: boolean;
-  selected: boolean;
-  store_url: string;
 };
 
 export type SteamRun = {

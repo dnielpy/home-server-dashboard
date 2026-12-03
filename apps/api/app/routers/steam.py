@@ -1,10 +1,9 @@
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Query, status
+from fastapi import APIRouter, Query, status
 
 from app.clients import steam
-from app.clients.steamstore import STORE
-from app.clients.upstream import UpstreamError, UpstreamsDep
+from app.clients.upstream import UpstreamsDep
 from app.schemas import (
     SteamAppsOut,
     SteamAutoUpdateIn,
@@ -16,10 +15,6 @@ from app.schemas import (
     SteamSelectionIn,
     SteamSelectionOut,
     SteamStatusOut,
-    SteamStoreAppOut,
-    SteamStoreItemOut,
-    SteamStorePriceOut,
-    SteamStoreSearchOut,
     UpstreamErrorOut,
 )
 
@@ -156,84 +151,3 @@ async def set_auto_update(body: SteamAutoUpdateIn, upstreams: UpstreamsDep) -> S
 )
 async def check_now(upstreams: UpstreamsDep) -> None:
     await steam.check_now(upstreams.agent)
-
-
-async def _library(upstreams) -> tuple[set[int], set[int]]:
-    """The account's apps and the chosen ones; empty when the agent cannot tell, so the store still answers."""
-    try:
-        library = await steam.apps(upstreams.agent)
-    except (UpstreamError, HTTPException):
-        return set(), set()
-    return set(library.owned_ids), set(library.selected_ids)
-
-
-def _price(item: dict) -> SteamStorePriceOut | None:
-    price = item.get("price")
-    if not price:
-        return None
-    return SteamStorePriceOut(
-        currency=price.get("currency", "USD"),
-        initial=price.get("initial", price.get("final", 0)),
-        final=price.get("final", 0),
-        discount_percent=price.get("discount_percent", 0),
-    )
-
-
-@router.get(
-    "/store/search",
-    response_model=SteamStoreSearchOut,
-    responses={502: {"description": "The Steam store did not answer"}},
-    description="Searches the Steam store (up to 10 games) and marks the ones the account owns and the chosen ones.",
-)
-async def store_search(
-    upstreams: UpstreamsDep, term: Annotated[str, Query(min_length=1, max_length=100)]
-) -> SteamStoreSearchOut:
-    items = await STORE.search(term.strip())
-    owned, selected = await _library(upstreams)
-    return SteamStoreSearchOut(
-        term=term,
-        items=[
-            SteamStoreItemOut(
-                app_id=item["id"],
-                name=item.get("name", ""),
-                image=item.get("tiny_image"),
-                price=_price(item),
-                platforms=item.get("platforms") or {},
-                owned=item["id"] in owned,
-                selected=item["id"] in selected,
-            )
-            for item in items
-            if isinstance(item.get("id"), int)
-        ],
-    )
-
-
-@router.get(
-    "/store/app/{app_id}",
-    response_model=SteamStoreAppOut,
-    responses={404: {"description": "The store has no such app"}},
-    description="One game's store page: cover, price, whether it is free, platforms and short description.",
-)
-async def store_app(upstreams: UpstreamsDep, app_id: Annotated[int, Path(ge=1)]) -> SteamStoreAppOut:
-    data = await STORE.app(app_id)
-    if not data:
-        raise HTTPException(status_code=404, detail="The Steam store has no such app")
-    owned, selected = await _library(upstreams)
-    price = data.get("price_overview") or {}
-    return SteamStoreAppOut(
-        app_id=app_id,
-        name=data.get("name", ""),
-        type=data.get("type", "game"),
-        is_free=bool(data.get("is_free")),
-        header_image=data.get("header_image"),
-        short_description=data.get("short_description", ""),
-        price=price.get("final_formatted"),
-        discount_percent=price.get("discount_percent", 0),
-        platforms=data.get("platforms") or {},
-        release_date=(data.get("release_date") or {}).get("date"),
-        genres=[genre.get("description", "") for genre in data.get("genres") or []],
-        developers=data.get("developers") or [],
-        owned=app_id in owned,
-        selected=app_id in selected,
-        store_url=f"https://store.steampowered.com/app/{app_id}",
-    )

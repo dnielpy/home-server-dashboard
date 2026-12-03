@@ -523,8 +523,6 @@ class SteamAppsOut(BaseModel):
     apps: list[SteamAppOut]
     selected_ids: list[int]
     selected_bytes: int
-    # Every app of the account as of the last scan (games, demos, DLC), to tell the store's owned ones
-    owned_ids: list[int] = []
 
 
 class SteamSelectionIn(BaseModel):
@@ -579,44 +577,3 @@ class SteamCacheStatsOut(BaseModel):
     last_7d: SteamCacheWindowOut
     log_found: bool
 
-
-class SteamStorePriceOut(BaseModel):
-    currency: str
-    # In cents
-    initial: int
-    final: int
-    discount_percent: int = 0
-
-
-class SteamStoreItemOut(BaseModel):
-    app_id: int
-    name: str
-    image: str | None
-    # None when it is free or has no price (yet)
-    price: SteamStorePriceOut | None
-    platforms: dict[str, bool]
-    owned: bool
-    selected: bool
-
-
-class SteamStoreSearchOut(BaseModel):
-    term: str
-    items: list[SteamStoreItemOut]
-
-
-class SteamStoreAppOut(BaseModel):
-    app_id: int
-    name: str
-    type: str
-    is_free: bool
-    header_image: str | None
-    short_description: str
-    price: str | None
-    discount_percent: int = 0
-    platforms: dict[str, bool]
-    release_date: str | None
-    genres: list[str]
-    developers: list[str]
-    owned: bool
-    selected: bool
-    store_url: str

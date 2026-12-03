@@ -46,8 +46,9 @@ SPEED_WINDOW_SECONDS = 10
 # Kept second by second for the progress of a run, that long at most
 PREFILL_SECONDS_KEPT = 2 * 86400
 STATS_DAYS = 7
-# Auto-update: every so often a scan (no download) checks the chosen games; the ones already in the cache with a newer
-# version on Steam are downloaded. Its settings and last check live in CACHE_ROOT.
+# Auto-update: every so often a scan (no download) reads the library, so games added on a PC show up on their own, and
+# checks the chosen games: the ones already in the cache with a newer version on Steam are downloaded. Its settings
+# and last check live in CACHE_ROOT.
 AUTO_FILE = "auto-update.json"
 DEFAULT_INTERVAL_MINUTES = 60
 MIN_INTERVAL_MINUTES = 15
@@ -799,8 +800,6 @@ class Steam:
             "apps": apps,
             "selected_ids": sorted(selected),
             "selected_bytes": sum(entry["bytes"] or 0 for entry in apps if entry["selected"]),
-            # Every app of the account (games, demos, DLC...) as of the last scan, to tell the store's owned ones
-            "owned_ids": sorted(infos),
         }
 
     # --- Auto-update ------------------------------------------------------------------------------------------------
@@ -922,7 +921,8 @@ class Steam:
                     return "failed"
                 self._finish_check(root, settings, "downloading", updates=names, not_cached=not_cached)
                 return "downloading"
-            result = "updates_available" if updates else "up_to_date"
+            # The scan read the whole library too: games added on a PC show up without Read library
+            result = "updates_available" if updates else ("up_to_date" if self.selection(root) else "nothing_chosen")
             self._finish_check(root, settings, result, updates=names, not_cached=not_cached)
             return result
 
@@ -950,9 +950,6 @@ class Steam:
         self._check_requested = False
         if not login.is_file():
             return None
-        if not requested and not self.selection(root):
-            self._finish_check(root, settings, "nothing_chosen")
-            return "nothing_chosen"
         settings["paused"] = None
         self.save_auto(root, settings)
         try:

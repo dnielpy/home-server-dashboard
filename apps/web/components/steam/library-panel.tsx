@@ -227,7 +227,7 @@ export function LibraryPanel({
           </ul>
         )}
         <p className="text-xs text-muted">
-          Bought or added a game on Steam? Press Read library to list it here.
+          Games added to your account on a PC show up here after the next update check, or right away with Read library.
         </p>
       </div>
     </Panel>

@@ -9,7 +9,6 @@ import { DownloadsPanel } from "@/components/steam/downloads-panel";
 import { HistoryPanel } from "@/components/steam/history-panel";
 import { LibraryPanel } from "@/components/steam/library-panel";
 import { LoginNotice, SpacePanel } from "@/components/steam/status-panels";
-import { StorePanel } from "@/components/steam/store-panel";
 import { usePolled } from "@/components/steam/steam-client";
 import { PanelSkeleton } from "@/components/ui/panel";
 import { Reveal } from "@/components/ui/reveal";
@@ -66,14 +65,9 @@ export function SteamPage() {
       <Reveal index={4}>
         <AutoUpdatePanel auto={status.auto_update} onChanged={refresh} />
       </Reveal>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Reveal index={5} className="min-w-0">
-          <LibraryPanel library={library.data} error={library.error} running={running} onChanged={refresh} />
-        </Reveal>
-        <Reveal index={6} className="min-w-0">
-          <StorePanel selectedIds={library.data?.selected_ids ?? []} running={running} onChanged={refresh} />
-        </Reveal>
-      </div>
+      <Reveal index={5}>
+        <LibraryPanel library={library.data} error={library.error} running={running} onChanged={refresh} />
+      </Reveal>
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Reveal index={7} className="min-w-0">
           <HitsPanel />

@@ -25,7 +25,7 @@ function lastResult(check: NonNullable<SteamAutoUpdate["last_check"]>) {
     case "updates_available":
       return <Badge tone="amber">{check.updates.length === 1 ? "1 update available" : `${check.updates.length} updates available`}</Badge>;
     case "nothing_chosen":
-      return <Badge tone="zinc">No games chosen</Badge>;
+      return <Badge tone="zinc">Library read, no games chosen</Badge>;
     case "login_failed":
       return <Badge tone="red">✗ Steam login expired</Badge>;
     default:
@@ -56,7 +56,7 @@ export function AutoUpdatePanel({ auto, onChanged }: { auto: SteamAutoUpdate; on
     <Panel
       id="steam-auto-update"
       title="Auto-update"
-      subtitle="Checks the chosen games and downloads the updates of the ones already in the cache"
+      subtitle="Reads the library and downloads the updates of the chosen games already in the cache"
       Icon={RefreshIcon}
       accent="amber"
       actions={

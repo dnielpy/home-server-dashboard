@@ -565,3 +565,21 @@ def test_auto_update_settings(project) -> None:
     with pytest.raises(steam.SteamError):
         s.set_auto(None, 5)
     assert s.set_auto(False, None)["enabled"] is False
+
+
+def test_auto_update_reads_the_library_with_no_games_chosen(project) -> None:
+    root = root_of(project)
+    logged_in(project)
+    run = Switchable()
+    s = make(project, run)
+
+    # Nothing chosen: it still scans, so games added on a PC show up on their own
+    assert s.auto_tick() == "scanning"
+    finish_scan(
+        project,
+        "[9:00:00 PM] Starting Dota 2\n[9:00:01 PM] Downloading 1.00 GiB from 9 chunks\n"
+        "[9:00:02 PM] Prefill complete!\n",
+    )
+    assert s.auto_tick() == "nothing_chosen"
+    assert [app["name"] for app in s.library()["apps"]] == ["Dota 2"]
+    assert not json.loads((root / "auto-update.json").read_text())["last_check"]["updates"]
