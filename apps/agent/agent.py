@@ -1029,7 +1029,7 @@ def main() -> None:
     for name in project_names():
         FETCHES.start(name)
         JOBS.get(name)
-    threading.Thread(target=steam_auto_update, name="steam-auto-update", daemon=True).start()
+    # The Steam cache's downloads and auto-update moved to Game Center's engine (steam-cache): no Steam thread here
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
     print(f"home-server-agent on :{PORT}, projects in {ROOT}", flush=True)
