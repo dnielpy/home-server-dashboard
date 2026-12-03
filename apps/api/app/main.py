@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from app.clients.upstream import UpstreamError, Upstreams
 from app.config import get_settings
-from app.routers import astro, dashboard, files, health, management, sender, telegram
+from app.routers import astro, dashboard, files, health, management, sender, steam, telegram
 from app.sender import SenderStore, remove_old_drafts
 from app.status import StatusTracker, watch
 from app.telegram import TelegramBot
@@ -40,6 +40,7 @@ app.include_router(management.router)
 app.include_router(sender.router)
 app.include_router(astro.router)
 app.include_router(files.router)
+app.include_router(steam.router)
 app.include_router(telegram.router)
 
 

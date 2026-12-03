@@ -411,3 +411,60 @@ export type FileTransfer = {
   started: number;
   finished: number | null;
 };
+
+export type SteamPrefillLast = {
+  started_at: string;
+  /** Null while it runs. */
+  finished_at: string | null;
+  exit_code: number | null;
+  log_file: string | null;
+};
+
+export type SteamStatus = {
+  cache_root: string;
+  /** Null until the first measure ends; measured at most every 5 minutes. */
+  cache_bytes: number | null;
+  measuring: boolean;
+  /** CACHE_DISK_SIZE: the cache removes the oldest files above it. */
+  limit_bytes: number | null;
+  min_free_bytes: number | null;
+  disk: { total: number; used: number; free: number } | null;
+  prefill: {
+    running: boolean;
+    /** The last run; null before the first. */
+    last: SteamPrefillLast | null;
+    next_run: string | null;
+    /** Whether the nightly timer is on. */
+    timer: boolean;
+    logged_in: boolean;
+    has_selection: boolean;
+  };
+  service: ServiceStatus;
+};
+
+export type SteamPrefillLog = {
+  file: string | null;
+  lines: string[];
+  total_lines: number;
+};
+
+export type SteamApps = {
+  /** Download sizes, smaller than installed: Steam compresses the files. */
+  apps: { name: string; bytes: number }[];
+  total_bytes: number;
+  checked_at: string | null;
+};
+
+export type SteamCacheWindow = {
+  /** Requests served from the cache, and from the internet. */
+  hits: number;
+  misses: number;
+  hit_bytes: number;
+  miss_bytes: number;
+};
+
+export type SteamCacheStats = {
+  last_24h: SteamCacheWindow;
+  last_7d: SteamCacheWindow;
+  log_found: boolean;
+};

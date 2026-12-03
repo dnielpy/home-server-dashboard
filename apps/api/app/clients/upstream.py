@@ -25,8 +25,8 @@ class Upstream:
     http: httpx.AsyncClient
 
     # Positional-only, so a query parameter can be called path too
-    async def get(self, path: str, /, **params: Any) -> Any:
-        return await self._request("GET", path, params)
+    async def get(self, path: str, /, timeout: float | None = None, **params: Any) -> Any:
+        return await self._request("GET", path, params, timeout)
 
     async def post(
         self, path: str, /, timeout: float | None = None, json: Any = None, headers: dict[str, str] | None = None,

@@ -389,3 +389,74 @@ class FileTransferOut(BaseModel):
     # Unix seconds
     started: float
     finished: float | None
+
+
+class SteamDiskOut(BaseModel):
+    total: int
+    used: int
+    free: int
+
+
+class SteamPrefillLastOut(BaseModel):
+    started_at: datetime
+    # None while it runs
+    finished_at: datetime | None = None
+    exit_code: int | None = None
+    log_file: str | None = None
+
+
+class SteamPrefillOut(BaseModel):
+    running: bool
+    # The last run, from prefill-status.json; None before the first
+    last: SteamPrefillLastOut | None
+    next_run: datetime | None
+    # Whether the nightly timer is on
+    timer: bool
+    logged_in: bool
+    has_selection: bool
+
+
+class SteamStatusOut(BaseModel):
+    cache_root: str
+    # None until the first measure ends; measured at most every 5 minutes
+    cache_bytes: int | None
+    measuring: bool
+    # CACHE_DISK_SIZE: the cache removes the oldest files above it
+    limit_bytes: int | None
+    min_free_bytes: int | None
+    disk: SteamDiskOut | None
+    prefill: SteamPrefillOut
+    service: ServiceStatusOut
+
+
+class SteamPrefillLogOut(BaseModel):
+    # The latest run's log file, None before the first
+    file: str | None
+    lines: list[str]
+    total_lines: int
+
+
+class SteamAppOut(BaseModel):
+    name: str
+    # Download size, smaller than installed: Steam compresses the files
+    bytes: int
+
+
+class SteamAppsOut(BaseModel):
+    apps: list[SteamAppOut]
+    total_bytes: int
+    checked_at: datetime | None
+
+
+class SteamCacheWindowOut(BaseModel):
+    # Requests served from the cache, and from the internet
+    hits: int
+    misses: int
+    hit_bytes: int
+    miss_bytes: int
+
+
+class SteamCacheStatsOut(BaseModel):
+    last_24h: SteamCacheWindowOut
+    last_7d: SteamCacheWindowOut
+    log_found: bool

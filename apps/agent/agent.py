@@ -4,7 +4,7 @@
 Does what home-server.sh does: lists the folders with a git repo next to the dashboard's, compares them with GitHub
 and updates and redeploys them with their own scripts/update.sh. It also tells whether each one's containers are
 running and since when, stops, starts and restarts them and reads their logs, reboots or powers off the server, and the server's CPU, memory, disks and network (metrics.py). It also manages the files of the external disk
-(files.py). Only uses the standard library,
+(files.py) and reads the Steam cache (steam.py). Only uses the standard library,
 so it runs with the python3 of the host.
 
 Usage: python3 agent.py   (ROOT, AGENT_PORT, STATE_DIR, SYSTEM_DISK_MOUNT and EXTERNAL_DISK_MOUNT can be set in the
@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlparse
 
 import files
 import metrics
+import steam
 
 # The folder the projects live in: the one this repo was cloned into (apps/agent/agent.py -> ../../..)
 ROOT = os.path.abspath(os.environ.get("ROOT") or Path(__file__).resolve().parents[3])
@@ -832,6 +833,54 @@ def _logs(query, name):
     tail = query.get("tail", [""])[0]
     lines = min(int(tail), MAX_LINES) if tail.isdigit() else DEFAULT_LOG_LINES
     return container_logs(require_project(name), query.get("container", [None])[0], lines)
+
+
+# --- Steam cache ----------------------------------------------------------------------------------------------------
+
+# Made on first use, so the tests can point ROOT somewhere else; it keeps the cache size and the games between calls
+_STEAM: steam.Steam | None = None
+
+
+def steam_project() -> steam.Steam:
+    global _STEAM
+    path = Path(ROOT) / steam.PROJECT
+    if _STEAM is None or _STEAM.path != path:
+        _STEAM = steam.Steam(path, run, service_status)
+    return _STEAM
+
+
+def on_steam(action):
+    """Runs a steam.Steam action and answers its errors as the agent's."""
+    try:
+        return action(steam_project())
+    except steam.SteamError as err:
+        raise HttpError(err.status, err.detail) from err
+
+
+@route("GET", "/steam/status")
+def _steam_status(query):
+    return on_steam(lambda s: s.status())
+
+
+@route("POST", "/steam/prefill/run")
+def _steam_prefill_run(query):
+    return on_steam(lambda s: s.start_prefill())
+
+
+@route("GET", "/steam/prefill/log")
+def _steam_prefill_log(query):
+    lines = param(query, "lines")
+    return on_steam(lambda s: s.prefill_log(int(lines) if lines.isdigit() else 200))
+
+
+@route("GET", "/steam/apps")
+def _steam_apps(query):
+    return on_steam(lambda s: s.apps(fresh=param(query, "fresh") == "true"))
+
+
+@route("GET", "/steam/cache/stats")
+def _steam_cache_stats(query):
+    return on_steam(lambda s: s.cache_stats())
 
 
 class Handler(BaseHTTPRequestHandler):
