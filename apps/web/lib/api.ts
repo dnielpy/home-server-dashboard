@@ -433,9 +433,6 @@ export type SteamStatus = {
     running: boolean;
     /** The last run; null before the first. */
     last: SteamPrefillLast | null;
-    next_run: string | null;
-    /** Whether the nightly timer is on. */
-    timer: boolean;
     logged_in: boolean;
     has_selection: boolean;
   };

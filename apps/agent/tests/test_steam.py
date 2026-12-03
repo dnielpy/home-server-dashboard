@@ -3,7 +3,7 @@ import json
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -85,16 +85,6 @@ def test_parse_apps_reads_the_rows_not_the_header_or_total() -> None:
     assert apps[2]["bytes"] == 950_300_000
 
 
-def test_systemd_time() -> None:
-    assert steam.systemd_time("@1764831600") == "2025-12-04T07:00:00Z"
-    # What the server's systemd 255 prints for NextElapseUSecRealtime
-    assert steam.systemd_time("Fri 2026-12-04 03:00:00 -04") == "2026-12-04T07:00:00Z"
-    assert steam.systemd_time("Fri 2026-12-04 03:00:00 +0530") == "2026-12-03T21:30:00Z"
-    assert steam.systemd_time("Fri 2026-12-04 03:00:00 CST") is None
-    assert steam.systemd_time("") is None
-    assert steam.systemd_time("@0") is None
-
-
 def test_not_installed(tmp_path) -> None:
     with pytest.raises(steam.SteamError) as err:
         make(tmp_path / "nothing").status()
@@ -108,8 +98,6 @@ def test_status(project) -> None:
         {
             "du -sb": (0, f"123456\t{root / 'cache'}\n"),
             "systemctl --user show steam-prefill.service": (0, "inactive\n"),
-            "systemctl --user show steam-prefill.timer -p NextElapseUSecRealtime": (0, "Fri 2026-12-04 03:00:00 -04\n"),
-            "systemctl --user show steam-prefill.timer -p ActiveState": (0, "active\n"),
         }
     )
     s = make(project, run)
@@ -128,8 +116,6 @@ def test_status(project) -> None:
     assert body["disk"]["free"] > 0
     assert body["prefill"]["last"]["exit_code"] == 0
     assert body["prefill"]["running"] is False
-    assert body["prefill"]["next_run"] == "2026-12-04T07:00:00Z"
-    assert body["prefill"]["timer"] is True
     assert body["prefill"]["logged_in"] is False
     assert body["service"]["up"] is True
     # du ran once: the second status used the measured size
@@ -220,9 +206,7 @@ def test_cache_stats_counts_hits_and_misses_by_window(project) -> None:
         ),
         "garbage line\n",
         # The heartbeat, as the server's Lancache logs it: not a download
-        '[127.0.0.1] 127.0.0.1 / - - - [{}] "GET /lancache-heartbeat HTTP/1.1" 204 0 "-" "curl/8.18.0" "-" "127.0.0.1" "-"\n'.format(
-            log_time(now)
-        ),
+        f'[127.0.0.1] 127.0.0.1 / - - - [{log_time(now)}] "GET /lancache-heartbeat HTTP/1.1" 204 0 "-" "curl/8.18.0" "-" "127.0.0.1" "-"\n',
     ]
     (logs / "access.log").write_text("".join(lines[:2] + lines[-1:]))
     with gzip.open(logs / "access.log.1.gz", "wt") as file:

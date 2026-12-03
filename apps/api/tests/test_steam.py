@@ -13,8 +13,6 @@ STATUS = {
             "exit_code": 0,
             "log_file": "/mnt/localtube/lancache/prefill-logs/2026-12-03_0300.log",
         },
-        "next_run": "2026-12-04T07:00:00Z",
-        "timer": True,
         "logged_in": True,
         "has_selection": True,
     },

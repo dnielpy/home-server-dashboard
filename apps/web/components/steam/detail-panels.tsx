@@ -20,7 +20,7 @@ const LOG_POLL_MS = 30_000;
 const LOG_RUNNING_POLL_MS = 3_000;
 const LOG_LINES = 300;
 
-/** The games the nightly download keeps up to date, with their download size. */
+/** The games Download now keeps up to date, with their download size. */
 export function AppsPanel() {
   const [fresh, setFresh] = useState(0);
   const { data, error, status } = usePolled<SteamApps>(fresh ? "apps?fresh=true" : "apps", APPS_POLL_MS, fresh);
@@ -129,7 +129,7 @@ export function PrefillLogPanel({ running }: { running: boolean }) {
   }, [data]);
 
   return (
-    <Panel id="steam-log" title="Download log" subtitle={data?.file ?? "Latest nightly download"} Icon={FileIcon} accent="sky">
+    <Panel id="steam-log" title="Download log" subtitle={data?.file ?? "Latest download"} Icon={FileIcon} accent="sky">
       {error && <Callout tone="amber">{error}</Callout>}
       <div className="overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/90 shadow-inner">
         <div className="flex items-center justify-between gap-3 border-b border-white/8 px-4 py-2 text-xs text-zinc-400">

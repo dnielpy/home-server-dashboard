@@ -99,11 +99,11 @@ function lastRunBadge(status: SteamStatus) {
   return <Badge tone="red">✗ Failed ({last.exit_code})</Badge>;
 }
 
-/** The nightly prefill: its last run, the next one and a button to run it now. */
+/** The prefill: its last download, the one running and the button that starts it. */
 function PrefillPanel({ status, onStarted }: { status: SteamStatus; onStarted: () => void }) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { last, next_run: nextRun, running, timer, logged_in: loggedIn } = status.prefill;
+  const { last, running, logged_in: loggedIn } = status.prefill;
   const duration =
     last?.finished_at && last.started_at
       ? formatElapsed(new Date(last.finished_at).getTime() - new Date(last.started_at).getTime())
@@ -125,8 +125,8 @@ function PrefillPanel({ status, onStarted }: { status: SteamStatus; onStarted: (
   return (
     <Panel
       id="steam-prefill"
-      title="Nightly download"
-      subtitle="Downloads the chosen games through the cache"
+      title="Last download"
+      subtitle="Downloads the chosen games through the cache when you start it"
       Icon={ClockIcon}
       accent="violet"
       actions={
@@ -143,9 +143,9 @@ function PrefillPanel({ status, onStarted }: { status: SteamStatus; onStarted: (
     >
       <div className="flex flex-col gap-4">
         {error && <Callout tone="red">{error}</Callout>}
-        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="glass rounded-2xl px-4 py-3">
-            <dt className="text-xs text-muted">Last run</dt>
+            <dt className="text-xs text-muted">Started</dt>
             <dd className="mt-1 flex flex-wrap items-center gap-2 text-sm text-foreground tabular-nums">
               {last ? formatSince(last.started_at) : "—"} {lastRunBadge(status)}
             </dd>
@@ -154,12 +154,6 @@ function PrefillPanel({ status, onStarted }: { status: SteamStatus; onStarted: (
             <dt className="text-xs text-muted">Duration</dt>
             <dd className="mt-1 text-sm text-foreground tabular-nums">
               {running ? "running…" : (duration ?? "—")}
-            </dd>
-          </div>
-          <div className="glass rounded-2xl px-4 py-3">
-            <dt className="text-xs text-muted">Next run</dt>
-            <dd className="mt-1 text-sm text-foreground tabular-nums">
-              {nextRun ? formatSince(nextRun) : timer ? "—" : <Badge tone="amber">Timer off</Badge>}
             </dd>
           </div>
         </dl>
@@ -179,8 +173,8 @@ function LoginNotice({ status }: { status: SteamStatus }) {
       </h2>
       <p className="mt-1 text-sm text-muted">
         {loggedIn
-          ? "No games are chosen yet, so the nightly download has nothing to do."
-          : "The nightly download needs a Steam account. Log in once from a terminal on the server; it asks for the user, the password and the Steam Guard code, then shows the library to choose the games."}
+          ? "No games are chosen yet, so Download now has nothing to download."
+          : "Download now needs a Steam account. Log in once from a terminal on the server; it asks for the user, the password and the Steam Guard code, then shows the library to choose the games."}
       </p>
       <pre className="mt-3 overflow-x-auto rounded-2xl border border-white/10 bg-zinc-950/90 px-4 py-3 font-mono text-xs text-zinc-200">
         {`cd ~/home-server/steam-cache\ndocker compose -f docker-compose.prod.yml --env-file .env.production run --rm prefill select-apps`}
@@ -193,7 +187,7 @@ function LoginNotice({ status }: { status: SteamStatus }) {
   );
 }
 
-/** The top of the Steam page, from one status read: notice, space and nightly download. */
+/** The top of the Steam page, from one status read: notice, space and last download. */
 export function SteamStatusPanels({ onRunning }: { onRunning: (running: boolean) => void }) {
   const [kick, setKick] = useState(0);
   const { data: status, error } = usePolled<SteamStatus>(

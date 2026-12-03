@@ -409,9 +409,6 @@ class SteamPrefillOut(BaseModel):
     running: bool
     # The last run, from prefill-status.json; None before the first
     last: SteamPrefillLastOut | None
-    next_run: datetime | None
-    # Whether the nightly timer is on
-    timer: bool
     logged_in: bool
     has_selection: bool
 

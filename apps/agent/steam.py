@@ -1,8 +1,8 @@
 """The Steam cache (the steam-cache project: Lancache and Steam Lancache Prefill), for the dashboard's Games > Steam page.
 
 Reads what the project leaves in CACHE_ROOT on the external disk: the cache itself (its size), Lancache's access.log
-(hits and misses) and the nightly prefill's status file and logs, written by its scripts/prefill.sh. The prefill runs
-as the systemd --user service steam-prefill, started every night by steam-prefill.timer. Only uses the standard
+(hits and misses) and the prefill's status file and logs, written by its scripts/prefill.sh. The prefill runs as the
+systemd --user service steam-prefill, only when it is started (the page's button or a terminal). Only uses the standard
 library, like the rest of the agent.
 """
 
@@ -16,13 +16,12 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 PROJECT = "steam-cache"
 SERVICE = "steam-prefill.service"
-TIMER = "steam-prefill.timer"
 CACHE_SIZE_SECONDS = 5 * 60
 # du over hundreds of thousands of cache files on a USB disk is slow
 DU_TIMEOUT = 15 * 60
@@ -88,23 +87,6 @@ def parse_apps(output: str) -> list[dict[str, Any]]:
         number = float(match["size"].replace(",", ""))
         apps.append({"name": match["name"], "bytes": round(number * DECIMAL_UNITS[match["unit"]])})
     return apps
-
-
-def systemd_time(value: str) -> str | None:
-    """A time `systemctl show` prints, as UTC ISO: @1764831600 (--timestamp=unix, when it applies it) or
-    Fri 2026-12-04 03:00:00 -04; None when empty, 0 or n/a (no next run)."""
-    value = value.strip()
-    if value.startswith("@"):
-        seconds = value[1:]
-        if not seconds.isdigit() or int(seconds) == 0:
-            return None
-        return datetime.fromtimestamp(int(seconds), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # The zone comes as an offset (-04) or as a name; only an offset can be read without a zone database
-    match = re.fullmatch(r"\w{3} (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2})?", value)
-    if not match:
-        return None
-    when = datetime.strptime(f"{match[1]} {match[2]}{match[3] or '00'}", "%Y-%m-%d %H:%M:%S %z")
-    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def read_lines(path: Path) -> Iterator[str]:
@@ -194,7 +176,7 @@ class Steam:
                 self._measuring = False
 
     def systemctl_show(self, unit: str, prop: str) -> str:
-        result = self.run(["systemctl", "--user", "show", unit, "-p", prop, "--value", "--timestamp=unix"], timeout=10)
+        result = self.run(["systemctl", "--user", "show", unit, "-p", prop, "--value"], timeout=10)
         return result.stdout.strip() if result.returncode == 0 else ""
 
     def prefill_state(self, root: Path) -> dict[str, Any]:
@@ -206,8 +188,6 @@ class Steam:
         return {
             "running": active in ("active", "activating", "reloading"),
             "last": last,
-            "next_run": systemd_time(self.systemctl_show(TIMER, "NextElapseUSecRealtime")),
-            "timer": self.systemctl_show(TIMER, "ActiveState") == "active",
             "logged_in": (root / "prefill-config" / "account.config").is_file(),
             "has_selection": (root / "prefill-config" / "selectedAppsToPrefill.json").is_file(),
         }

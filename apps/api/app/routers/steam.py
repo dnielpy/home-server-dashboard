@@ -23,7 +23,7 @@ NOT_LOGGED_IN = {409: {"description": "Steam is not logged in in the prefill yet
     response_model=SteamStatusOut,
     description=(
         "The Steam cache (Lancache) on the server: its size against its limit, the disk's free space, its container, "
-        "and the nightly prefill's last run and next one."
+        "and the prefill's last download and whether one is running."
     ),
 )
 async def steam_status(upstreams: UpstreamsDep) -> SteamStatusOut:
