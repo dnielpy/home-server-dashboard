@@ -412,143 +412,32 @@ export type FileTransfer = {
   finished: number | null;
 };
 
-export type SteamPrefillLast = {
-  /** download: the chosen games, or `app_ids` only; scan: the library, without downloading. */
-  mode: "download" | "scan";
-  app_ids: number[];
-  started_at: string;
-  /** Null while it runs. */
-  finished_at: string | null;
-  exit_code: number | null;
-  cancelled: boolean;
-  log_file: string | null;
-};
-
-export type SteamProgress = {
-  mode: "download" | "scan";
-  phase: "starting" | "preparing" | "downloading" | "scanning";
-  current: {
-    name: string;
-    app_id: number | null;
-    started_at: string | null;
-    /** Null until the prefill has worked out the game's size. */
-    total_bytes: number | null;
-    downloaded_bytes: number;
-    percent: number | null;
-    chunks: number | null;
-  } | null;
-  done: { name: string; bytes: number | null; result: string }[];
-  /** The chosen games it has not got to yet, in order. */
-  queue: string[];
-  speed: { now_bytes_per_second: number; average_bytes_per_second: number; eta_seconds: number | null } | null;
-};
-
-export type SteamAutoUpdate = {
-  enabled: boolean;
-  interval_minutes: number;
-  last_check: {
-    at: string;
-    /** up_to_date, updates_available (off), downloading, nothing_chosen, failed, login_failed */
-    result: string;
-    /** Chosen games in the cache with a newer version on Steam. */
-    updates: string[];
-    /** Chosen games never downloaded: left for a click. */
-    not_cached: string[];
-    error: string | null;
-  } | null;
-  /** Null while it is off or paused. */
-  next_check_at: string | null;
-  checking: boolean;
-  /** "login" when the saved Steam login stopped working. */
-  paused: string | null;
-};
-
-export type SteamWatch = {
-  state: "idle" | "waiting_for_internet" | "retrying" | "error";
-  reason: string | null;
-  attempt: number;
-  retry_at: string | null;
-  since: string | null;
-  /** The games it resumes. */
-  games: string[];
-  /** Home Net's latest check; online is null when it does not answer. */
-  internet: { online: boolean | null; checked_at: string | null; break_at: string | null };
-};
-
-export type SteamStatus = {
-  cache_root: string;
-  /** Null until the first measure ends; measured at most every 5 minutes. */
-  cache_bytes: number | null;
-  measuring: boolean;
-  /** CACHE_DISK_SIZE: the cache removes the oldest files above it. */
-  limit_bytes: number | null;
-  min_free_bytes: number | null;
-  disk: { total: number; used: number; free: number } | null;
-  prefill: {
-    running: boolean;
-    /** The last run; null before the first. */
-    last: SteamPrefillLast | null;
-    logged_in: boolean;
-    has_selection: boolean;
-    /** While it runs. */
-    progress: SteamProgress | null;
-    /** A stopped download waiting to resume. */
-    watch: SteamWatch | null;
-  };
-  service: ServiceStatus;
-  auto_update: SteamAutoUpdate;
-};
-
-export type SteamPrefillLog = {
-  file: string | null;
-  lines: string[];
-  total_lines: number;
-};
-
-export type SteamAppState = "up_to_date" | "needs_download" | "unavailable" | "downloaded" | "unknown";
-
-export type SteamApp = {
+export type SteamGame = {
   app_id: number | null;
   name: string;
-  /** The prefill's download size, smaller than installed: Steam compresses the files. */
+  cover: string | null;
+  header: string | null;
   bytes: number | null;
-  state: SteamAppState;
-  last_downloaded_at: string | null;
-  selected: boolean;
+  /** When the cache got its latest version. */
+  updated_at: string | null;
 };
 
-export type SteamApps = {
-  /** Null before the first scan of the library. */
-  scanned_at: string | null;
-  scanning: boolean;
-  apps: SteamApp[];
-  selected_ids: number[];
-  selected_bytes: number;
+export type SteamDownload = {
+  app_id: number | null;
+  name: string;
+  cover: string | null;
+  header: string | null;
+  kind: "game" | "update";
+  /** running, queued, paused_for_update, retrying */
+  state: string;
+  percent: number | null;
 };
 
-export type SteamRun = {
-  file: string;
-  mode: "download" | "scan";
-  started_at: string;
-  finished_at: string | null;
-  duration_seconds: number | null;
-  result: "running" | "ok" | "failed" | "cancelled";
-  error: string | null;
-  apps: { name: string; bytes: number | null; result: string; error: string | null; duration_seconds: number | null }[];
-};
-
-export type SteamCacheWindow = {
-  /** What the PCs got from the cache, and from the internet. */
-  hits: number;
-  misses: number;
-  hit_bytes: number;
-  miss_bytes: number;
-  /** What the prefill downloaded through the cache. */
-  prefill_bytes: number;
-};
-
-export type SteamCacheStats = {
-  last_24h: SteamCacheWindow;
-  last_7d: SteamCacheWindow;
-  log_found: boolean;
+export type Steam = {
+  cached: SteamGame[];
+  /** The one running first, then the queues: updates, then games. */
+  downloads: SteamDownload[];
+  /** What Game Center's engine does: idle, downloading, scanning, waiting_for_internet, blocked. */
+  worker: string;
+  game_center_url: string;
 };

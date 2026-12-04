@@ -28,7 +28,7 @@ export async function callSteam<T>(
 ): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/steam/${path}`, {
+    response = await fetch(path ? `/api/steam/${path}` : "/api/steam", {
       method,
       cache: "no-store",
       signal,

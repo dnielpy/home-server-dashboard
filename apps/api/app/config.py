@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     agent_url: str = "http://localhost:3022"
     # The video downloader's web app, whose /api/downloads the Telegram bot reads and adds links to
     video_downloader_url: str = "http://localhost:3007"
+    # Game Center's engine (steam-cache), on the host: the Steam cache's games and downloads
+    engine_url: str = "http://localhost:3031"
+    # Where the browser opens Game Center
+    game_center_url: str = "http://192.168.20.188:3030"
     astro_api_url: str = "http://localhost:3024"
     astro_api_token: str | None = None
     # The Nano's current speed takes up to 5 seconds to read

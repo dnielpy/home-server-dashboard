@@ -55,7 +55,7 @@ def upstreams(routes):
     def client(name):
         return Upstream(name, httpx.AsyncClient(base_url=f"http://{name}", transport=httpx.MockTransport(handle)))
 
-    return Upstreams(*(client(name) for name in ("bluetti", "homenet", "localtube", "agent", "videodownloader"))), calls
+    return Upstreams(*(client(name) for name in ("bluetti", "homenet", "localtube", "agent", "videodownloader", "engine"))), calls
 
 
 class TelegramServer:

@@ -4,7 +4,7 @@
 Does what home-server.sh does: lists the folders with a git repo next to the dashboard's, compares them with GitHub
 and updates and redeploys them with their own scripts/update.sh. It also tells whether each one's containers are
 running and since when, stops, starts and restarts them and reads their logs, reboots or powers off the server, and the server's CPU, memory, disks and network (metrics.py). It also manages the files of the external disk
-(files.py) and reads the Steam cache (steam.py). Only uses the standard library,
+(files.py). Only uses the standard library,
 so it runs with the python3 of the host.
 
 Usage: python3 agent.py   (ROOT, AGENT_PORT, STATE_DIR, SYSTEM_DISK_MOUNT and EXTERNAL_DISK_MOUNT can be set in the
@@ -31,7 +31,6 @@ from urllib.parse import parse_qs, urlparse
 
 import files
 import metrics
-import steam
 
 # The folder the projects live in: the one this repo was cloned into (apps/agent/agent.py -> ../../..)
 ROOT = os.path.abspath(os.environ.get("ROOT") or Path(__file__).resolve().parents[3])
@@ -835,123 +834,6 @@ def _logs(query, name):
     return container_logs(require_project(name), query.get("container", [None])[0], lines)
 
 
-# --- Steam cache ----------------------------------------------------------------------------------------------------
-
-# The download watchdog checks every 10 seconds; the auto-update goes by its own interval
-STEAM_TICK_SECONDS = 10
-
-# Made on first use, so the tests can point ROOT somewhere else; it keeps the cache size and the games between calls
-_STEAM: steam.Steam | None = None
-
-
-def steam_project() -> steam.Steam:
-    global _STEAM
-    path = Path(ROOT) / steam.PROJECT
-    if _STEAM is None or _STEAM.path != path:
-        _STEAM = steam.Steam(path, run, service_status)
-    return _STEAM
-
-
-def on_steam(action):
-    """Runs a steam.Steam action and answers its errors as the agent's."""
-    try:
-        return action(steam_project())
-    except steam.SteamError as err:
-        raise HttpError(err.status, err.detail) from err
-
-
-@route("GET", "/steam/status")
-def _steam_status(query):
-    return on_steam(lambda s: s.status())
-
-
-def app_ids(query) -> list[int]:
-    ids = [value for value in query.get("app_id", []) if value]
-    if not all(value.isdigit() for value in ids):
-        raise HttpError(400, "app_id has to be a number")
-    return [int(value) for value in ids]
-
-
-@route("POST", "/steam/prefill/run")
-def _steam_prefill_run(query):
-    # Every chosen game, or only the ?app_id= ones
-    return on_steam(lambda s: s.start("download", app_ids(query)))
-
-
-@route("POST", "/steam/prefill/cancel")
-def _steam_prefill_cancel(query):
-    return on_steam(lambda s: s.cancel())
-
-
-@route("POST", "/steam/scan")
-def _steam_scan(query):
-    return on_steam(lambda s: s.start("scan"))
-
-
-@route("GET", "/steam/prefill/log")
-def _steam_prefill_log(query):
-    lines = param(query, "lines")
-    return on_steam(lambda s: s.prefill_log(int(lines) if lines.isdigit() else 200))
-
-
-@route("GET", "/steam/history")
-def _steam_history(query):
-    return on_steam(lambda s: s.history())
-
-
-@route("GET", "/steam/apps")
-def _steam_apps(query):
-    return on_steam(lambda s: s.library())
-
-
-@route("POST", "/steam/selection")
-def _steam_selection(query):
-    # The chosen games are exactly the ?app_id= ones; none clears them
-    return on_steam(lambda s: s.set_selection(app_ids(query)))
-
-
-@route("GET", "/steam/auto-update")
-def _steam_auto_update(query):
-    return on_steam(lambda s: s.auto_state(s.cache_root()))
-
-
-@route("POST", "/steam/auto-update")
-def _steam_set_auto_update(query):
-    enabled, interval = param(query, "enabled"), param(query, "interval_minutes")
-    if enabled not in ("", "true", "false") or (interval and not interval.isdigit()):
-        raise HttpError(400, "enabled is true or false, interval_minutes a number")
-    return on_steam(
-        lambda s: s.set_auto(enabled == "true" if enabled else None, int(interval) if interval else None)
-    )
-
-
-@route("POST", "/steam/prefill/resume")
-def _steam_resume(query):
-    # A stopped download waiting for internet or a retry: now
-    return on_steam(lambda s: s.resume_now())
-
-
-@route("POST", "/steam/auto-update/check")
-def _steam_check_now(query):
-    return on_steam(lambda s: s.request_check())
-
-
-def steam_auto_update() -> None:
-    """The Steam cache's download watchdog and auto-update, a step every 10 seconds (steam.Steam.watch_tick, auto_tick)."""
-    while True:
-        for name in ("watch_tick", "auto_tick"):
-            try:
-                getattr(steam_project(), name)()
-            except Exception as err:  # noqa: BLE001 - a bad step must not end the loop
-                sys.stderr.write(f"steam {name}: {type(err).__name__}: {err}\n")
-        time.sleep(STEAM_TICK_SECONDS)
-
-
-@route("GET", "/steam/cache/stats")
-def _steam_cache_stats(query):
-    return on_steam(lambda s: s.cache_stats())
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = "home-server-agent"
 
@@ -1029,7 +911,6 @@ def main() -> None:
     for name in project_names():
         FETCHES.start(name)
         JOBS.get(name)
-    # The Steam cache's downloads and auto-update moved to Game Center's engine (steam-cache): no Steam thread here
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
     print(f"home-server-agent on :{PORT}, projects in {ROOT}", flush=True)
