@@ -389,35 +389,3 @@ class FileTransferOut(BaseModel):
     # Unix seconds
     started: float
     finished: float | None
-
-
-class SteamGameOut(BaseModel):
-    app_id: int | None
-    name: str
-    # Steam's tall cover, else its header
-    cover: str | None
-    header: str | None
-    bytes: int | None
-    # When the cache got its latest version
-    updated_at: datetime | None
-
-
-class SteamDownloadOut(BaseModel):
-    app_id: int | None
-    name: str
-    cover: str | None
-    header: str | None
-    # game (a download) or update
-    kind: Literal["game", "update"]
-    # running, queued, paused_for_update, retrying
-    state: str
-    percent: float | None
-
-
-class SteamOut(BaseModel):
-    cached: list[SteamGameOut]
-    # The one running first, then the queues: updates, then games
-    downloads: list[SteamDownloadOut]
-    # What Game Center's engine does: idle, downloading, scanning, waiting_for_internet, blocked
-    worker: str
-    game_center_url: str

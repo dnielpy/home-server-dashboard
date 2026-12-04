@@ -45,7 +45,6 @@ def upstreams() -> Iterator[Callable[..., list[httpx.Request]]]:
         localtube: Routes | None = None,
         agent: Routes | None = None,
         videodownloader: Routes | None = None,
-        engine: Routes | None = None,
     ):
         calls: list[httpx.Request] = []
         fake = Upstreams(
@@ -54,7 +53,6 @@ def upstreams() -> Iterator[Callable[..., list[httpx.Request]]]:
             localtube=_client("localtube", localtube or {}, calls),
             agent=_client("agent", agent or {}, calls),
             videodownloader=_client("videodownloader", videodownloader or {}, calls),
-            engine=_client("engine", engine or {}, calls),
         )
         app.dependency_overrides[get_upstreams] = lambda: fake
         return calls

@@ -22,9 +22,6 @@ services:
       ASTRO_API_URL: ${ASTRO_API_URL:-http://host.docker.internal:3024}
       # The video downloader the Telegram bot shows and adds links to
       VIDEO_DOWNLOADER_URL: ${VIDEO_DOWNLOADER_URL:-http://host.docker.internal:3007}
-      # Game Center's engine (steam-cache) on the host, for the Steam page; and where the browser opens Game Center
-      ENGINE_URL: ${ENGINE_URL:-http://host.docker.internal:3031}
-      GAME_CENTER_URL: ${GAME_CENTER_URL:-http://192.168.20.188:3030}
       ASTRO_API_TOKEN: ${ASTRO_API_TOKEN:?Set ASTRO_API_TOKEN in .env.production}
       UPSTREAM_TIMEOUT_SECONDS: ${UPSTREAM_TIMEOUT_SECONDS:-8}
       SENDER_DIR: /data/sender

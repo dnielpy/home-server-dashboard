@@ -78,7 +78,6 @@ class Upstreams:
     localtube: Upstream
     agent: Upstream
     videodownloader: Upstream
-    engine: Upstream
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Upstreams":
@@ -92,11 +91,10 @@ class Upstreams:
             localtube=Upstream("localtube", client(settings.localtube_api_url, **token)),
             agent=Upstream("agent", client(settings.agent_url)),
             videodownloader=Upstream("videodownloader", client(settings.video_downloader_url)),
-            engine=Upstream("engine", client(settings.engine_url)),
         )
 
     async def aclose(self) -> None:
-        for upstream in (self.bluetti, self.homenet, self.localtube, self.agent, self.videodownloader, self.engine):
+        for upstream in (self.bluetti, self.homenet, self.localtube, self.agent, self.videodownloader):
             await upstream.http.aclose()
 
 

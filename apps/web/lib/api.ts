@@ -412,32 +412,3 @@ export type FileTransfer = {
   finished: number | null;
 };
 
-export type SteamGame = {
-  app_id: number | null;
-  name: string;
-  cover: string | null;
-  header: string | null;
-  bytes: number | null;
-  /** When the cache got its latest version. */
-  updated_at: string | null;
-};
-
-export type SteamDownload = {
-  app_id: number | null;
-  name: string;
-  cover: string | null;
-  header: string | null;
-  kind: "game" | "update";
-  /** running, queued, paused_for_update, retrying */
-  state: string;
-  percent: number | null;
-};
-
-export type Steam = {
-  cached: SteamGame[];
-  /** The one running first, then the queues: updates, then games. */
-  downloads: SteamDownload[];
-  /** What Game Center's engine does: idle, downloading, scanning, waiting_for_internet, blocked. */
-  worker: string;
-  game_center_url: string;
-};

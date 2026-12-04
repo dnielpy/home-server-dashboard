@@ -8,7 +8,6 @@ import { ChartIcon } from "@/components/icons/chart-icon";
 import { DashboardIcon } from "@/components/icons/dashboard-icon";
 import { DevicesIcon } from "@/components/icons/devices-icon";
 import { FolderIcon } from "@/components/icons/folder-icon";
-import { GamepadIcon } from "@/components/icons/gamepad-icon";
 import { GaugeIcon } from "@/components/icons/gauge-icon";
 import { GitBranchIcon } from "@/components/icons/git-branch-icon";
 import type { IconProps } from "@/components/icons/icon-props";
@@ -101,10 +100,5 @@ export const NAV_ITEMS: NavEntry[] = [
       { href: "/tools/sender", label: "Sender", Icon: SendIcon },
       { href: "/tools/files", label: "Files", Icon: FolderIcon },
     ],
-  },
-  {
-    label: "Games",
-    Icon: GamepadIcon,
-    children: [{ href: "/games/steam", label: "Steam", Icon: GamepadIcon }],
   },
 ];
