@@ -12,8 +12,8 @@ from app.battery import battery_out
 from app.clients.agent import system
 from app.clients.bluetti import BatteryEstimate, PowerPeriod, PowerTotals
 from app.clients.homenet import Bandwidth, DeviceUsage, SpeedTest, Throughput
+from app.clients import downloader
 from app.clients.upstream import Upstream, UpstreamError, Upstreams
-from app.clients.videodownloader import VideoDownload, VideoDownloads, dashboard
 from app.schemas import SystemOut
 
 # Match apps/web/lib/time-zone.ts, rather than the host/container's timezone.
@@ -22,9 +22,8 @@ MAX_AGE = timedelta(minutes=3)
 DAY_HOURS = 24
 # The Bluetti's AC input flickers for a few seconds now and then; that is not an outage
 MIN_OUTAGE_HOURS = 1 / 60
-# Downloads listed one by one, and of the waiting ones only their names; the rest are only counted
+# Pending packages listed one by one; the rest are only counted
 MAX_DOWNLOADS = 8
-MAX_WAITING = 3
 MAX_NAME = 48
 T = TypeVar("T", bound=BaseModel)
 
@@ -135,6 +134,10 @@ def size(value: float) -> str:
             return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
         value /= 1024
     return f"{value:.1f} TB"
+
+
+def gigabytes(value: float) -> str:
+    return f"{value / 1024 ** 3:.2f} GB"
 
 
 def rate(bytes_per_second: float) -> str:
@@ -413,74 +416,49 @@ async def server_message(upstreams: Upstreams, now: datetime | None = None) -> s
 
 # /downloads
 
-DOWNLOAD_STATES = {
-    "active": ("⬇️", "Descargando"),
-    "finalizing": ("🧩", "Terminando"),
-    "retrying": ("🔁", "Reintentando"),
-    "paused": ("⏸️", "En pausa"),
-}
-RUNNING = (*DOWNLOAD_STATES, "waiting")
-
-
-def _download_lines(download: VideoDownload) -> list[str]:
-    icon, label = DOWNLOAD_STATES[download.status]
-    lines = [f"{icon} <b>{escape(short(download.fileName))}</b>"]
-    if download.progress is not None:
-        lines.append(f"   {bar(download.progress)} {download.progress:.1f}%")
-    details = []
-    if download.totalBytes:
-        details.append(f"{size(download.completedBytes)} / {size(download.totalBytes)}")
-    elif download.completedBytes:
-        details.append(size(download.completedBytes))
-    if download.status == "active":
-        details.append(rate(download.speedBytesPerSecond))
-        if download.etaSeconds is not None:
-            details.append(f"⏳ {duration(download.etaSeconds / 3600)}")
-    else:
-        details.append(label)
-    lines.append("   " + " · ".join(details))
-    return lines
-
-
 async def downloads_message(upstreams: Upstreams, now: datetime | None = None) -> str:
     now = now or datetime.now(UTC)
-    data: VideoDownloads | None = await _safely(dashboard(upstreams.videodownloader))
+    state, found = await asyncio.gather(
+        _safely(downloader.status(upstreams.downloader)), _safely(downloader.packages(upstreams.downloader)),
+    )
     lines = header("📥", "Descargas", now)
-    if data is None:
+    if state is None:
         lines.append("❔ No pude conectar con el gestor de descargas")
         return "\n".join(lines)
 
-    count = {state: sum(1 for d in data.downloads if d.status == state) for state in RUNNING}
-    active = count["active"] + count["finalizing"] + count["retrying"]
-    started = sorted(
-        (download for download in data.downloads if download.status in DOWNLOAD_STATES),
-        key=lambda download: list(DOWNLOAD_STATES).index(download.status),
-    )
-    waiting = [download for download in data.downloads if download.status == "waiting"]
+    done, total = state.download_current, state.download_complete
+    left = max(0, total - done)
+    if state.pause:
+        lines.append("⏸️ <b>En pausa</b>")
+    elif state.running:
+        lines.append("⬇️ <b>Descargando</b>")
+    else:
+        lines.append("⏹️ <b>Detenido</b>")
+    if total:
+        percent = done / total * 100
+        lines.append(f"   {bar(percent)} <b>{percent:.1f}%</b>")
+    lines.append(f"✅ Descargado: <b>{gigabytes(done)}</b> de {gigabytes(total)}")
+    lines.append(f"⏳ Restante: <b>{gigabytes(left)}</b>")
+    speed = state.speed if state.running and not state.pause else 0
+    lines.append(f"⚡ Velocidad: <b>{rate(speed)}</b>")
+    if left and speed > 0:
+        lines.append(f"   └ termina en ~{duration(left / speed / 3600)} a esta velocidad")
+    if state.limit and state.limitspeed > 0:
+        lines.append(f"🐢 Límite de velocidad: <b>{rate(state.limitspeed)}</b>")
+    else:
+        lines.append("🚀 Límite de velocidad: <b>sin límite</b>")
 
-    lines.append(f"⚡ Velocidad: <b>{rate(data.stats.downloadSpeedBytesPerSecond)}</b>")
-    lines.append(
-        f"⬇️ {active} {'activa' if active == 1 else 'activas'} · ⏳ {count['waiting']} en espera · "
-        f"⏸️ {count['paused']} en pausa"
-    )
-    if data.speedLimit:
-        lines.append(f"🐢 Límite de velocidad: {rate(data.speedLimit)}")
-    if data.queuePaused:
-        lines.append("⏸️ <b>La cola está en pausa</b>")
-    if not data.engineAvailable:
-        lines.append("⚠️ <b>El motor de descargas no está disponible</b>")
-
-    if not started and not waiting:
-        lines += ["", "✅ No hay descargas en curso"]
-    if started:
-        lines.append("")
-        for download in started[:MAX_DOWNLOADS]:
-            lines += _download_lines(download)
-        if len(started) > MAX_DOWNLOADS:
-            lines.append(f"<i>…y {len(started) - MAX_DOWNLOADS} más</i>")
-    if waiting:
-        lines += ["", f"⏳ <b>En espera ({len(waiting)})</b>"]
-        lines += [f"• {escape(short(download.fileName, 36))}" for download in waiting[:MAX_WAITING]]
-        if len(waiting) > MAX_WAITING:
-            lines.append(f"<i>…y {len(waiting) - MAX_WAITING} más</i>")
+    pending = [p for p in found or [] if p.enabled and not p.finished and p.bytesTotal]
+    pending.sort(key=lambda p: not p.running)
+    if pending:
+        lines += ["", f"📦 <b>Paquetes pendientes ({len(pending)})</b>"]
+        for package in pending[:MAX_DOWNLOADS]:
+            share = package.bytesLoaded / package.bytesTotal * 100
+            icon = "⬇️" if package.running else "⏳"
+            lines.append(f"{icon} <b>{escape(short(package.name))}</b>")
+            lines.append(f"   {bar(share)} {share:.1f}% · {gigabytes(package.bytesLoaded)} / {gigabytes(package.bytesTotal)}")
+        if len(pending) > MAX_DOWNLOADS:
+            lines.append(f"<i>…y {len(pending) - MAX_DOWNLOADS} más</i>")
+    elif not left:
+        lines += ["", "✅ No hay descargas pendientes"]
     return "\n".join(lines)

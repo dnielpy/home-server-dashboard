@@ -55,7 +55,7 @@ def upstreams(routes):
     def client(name):
         return Upstream(name, httpx.AsyncClient(base_url=f"http://{name}", transport=httpx.MockTransport(handle)))
 
-    return Upstreams(*(client(name) for name in ("bluetti", "homenet", "localtube", "agent", "videodownloader"))), calls
+    return Upstreams(*(client(name) for name in ("bluetti", "homenet", "localtube", "agent", "videodownloader", "downloader"))), calls
 
 
 class TelegramServer:
@@ -618,34 +618,55 @@ def test_server_message_with_agent_down():
     assert "No pude leer el estado del servidor" in run_message(server_message, {"/system": httpx.ConnectError("down")})
 
 
-def test_downloads_message_lists_running_downloads_first():
-    routes = {"/api/downloads": video_downloads(
-        video_download(id="w", status="waiting", fileName="next.zip", progress=None, totalBytes=None, completedBytes=0),
-        video_download(id="c", status="complete", fileName="done.zip"),
-        video_download(fileName="x" * 80),
-        queuePaused=True, speedLimit=500 * 1024,
-    )}
-    text = run_message(downloads_message, routes)
-    assert "Velocidad: <b>150.0 KB/s</b>" in text
-    assert "⬇️ 1 activa · ⏳ 1 en espera · ⏸️ 0 en pausa" in text
-    assert "Límite de velocidad: 500.0 KB/s" in text
-    assert "La cola está en pausa" in text
+def jd_routes(status=None, packages=(), fail=None):
+    def answer(request):
+        call = json.loads(request.content)
+        if fail:
+            return httpx.Response(503, json={"error": "JDownloader is not reachable", "offline": True})
+        if call["path"] == "toolbar/getStatus":
+            return httpx.Response(200, json={"data": status})
+        return httpx.Response(200, json={"data": list(packages)})
+    return {"/api/jd": answer}
+
+
+def jd_status(**fields):
+    return {
+        "running": True, "pause": False, "limit": False, "limitspeed": 0, "speed": 1024 ** 2,
+        "download_current": 40 * 1024 ** 3, "download_complete": 160 * 1024 ** 3, "state": "RUNNING", **fields,
+    }
+
+
+def jd_package(name, loaded, total, **fields):
+    return {"name": name, "bytesLoaded": loaded, "bytesTotal": total, "finished": False, "enabled": True, "running": True, **fields}
+
+
+def test_downloads_message_shows_totals_speed_and_limit():
+    packages = [
+        jd_package("queued.rar", 0, 10 * 1024 ** 3, running=False),
+        jd_package("<game>", 40 * 1024 ** 3, 150 * 1024 ** 3),
+        jd_package("done.zip", 5, 5, finished=True),
+    ]
+    text = run_message(downloads_message, jd_routes(jd_status(), packages))
+    assert "⬇️ <b>Descargando</b>" in text
+    assert "<b>25.0%</b>" in text
+    assert "Descargado: <b>40.00 GB</b> de 160.00 GB" in text
+    assert "Restante: <b>120.00 GB</b>" in text
+    assert "Velocidad: <b>1.0 MB/s</b>" in text
+    assert "termina en ~1 d 10 h" in text
+    assert "Límite de velocidad: <b>sin límite</b>" in text
+    assert "Paquetes pendientes (2)" in text
+    assert text.index("&lt;game&gt;") < text.index("queued.rar")
     assert "done.zip" not in text
-    assert text.index("x" * 31 + "…" + "x" * 16) < text.index("next.zip")
-    assert "▰▰▱▱▱▱▱▱▱▱ 25.0%" in text
-    assert "512.0 MB / 2.0 GB · 150.0 KB/s · ⏳ 3 h 0 min" in text
-    assert "⏳ <b>En espera (1)</b>\n• next.zip" in text
 
 
-def test_downloads_message_empty_down_and_truncated():
-    assert "No hay descargas en curso" in run_message(downloads_message, {"/api/downloads": video_downloads()})
-    assert "No pude conectar" in run_message(downloads_message, {"/api/downloads": httpx.ConnectError("down")})
-    waiting = [video_download(id=str(i), status="waiting", fileName=f"f{i}") for i in range(5)]
-    paused = [video_download(id=f"p{i}", status="paused", fileName=f"p{i}") for i in range(10)]
-    text = run_message(downloads_message, {"/api/downloads": video_downloads(*waiting, *paused)})
-    assert "⏸️ <b>p7</b>" in text and "<b>p8</b>" not in text
-    assert "…y 2 más" in text
-    assert "En espera (5)" in text and "• f2" in text and "• f3" not in text
+def test_downloads_message_with_limit_pause_and_down():
+    text = run_message(downloads_message, jd_routes(jd_status(pause=True, limit=True, limitspeed=500 * 1024)))
+    assert "⏸️ <b>En pausa</b>" in text
+    assert "Velocidad: <b>0 B/s</b>" in text
+    assert "Límite de velocidad: <b>500.0 KB/s</b>" in text
+    done = run_message(downloads_message, jd_routes(jd_status(running=False, download_current=0, download_complete=0)))
+    assert "⏹️ <b>Detenido</b>" in done and "No hay descargas pendientes" in done
+    assert "No pude conectar" in run_message(downloads_message, jd_routes(fail=True))
 
 
 def test_help_lists_only_enabled_commands():

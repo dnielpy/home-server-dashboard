@@ -37,7 +37,7 @@ COMMANDS = {
     "battery": "Todo sobre la batería Bluetti: carga, consumo, autonomía y apagones.",
     "internet": "Conexión, velocidad actual, último test y consumo de 24 h.",
     "server": "CPU, RAM, discos, red y tiempo encendido del servidor.",
-    "downloads": "Descargas en curso y velocidad actual de descarga.",
+    "downloads": "Descargas: GB descargados y restantes, %, velocidad y límite.",
     "help": "Todos los comandos disponibles.",
 }
 COMMAND_PATTERN = re.compile(r"^/([a-z0-9_]{1,32})(?:@([a-z0-9_]+))?(?=\s|$)", re.IGNORECASE | re.ASCII)
